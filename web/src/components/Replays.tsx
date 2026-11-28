@@ -14,7 +14,8 @@ import { FilmIcon, UploadIcon } from './Icons';
 import { OverlayLink } from './OverlayLink';
 
 const TYPES = ['video/mp4', 'video/webm'];
-const STREAMS = [1, 2];
+/** One pause and replay overlay each (crates/core/src/clips.rs); only 1 and 2 have matches. */
+const STREAMS = [1, 2, 3];
 
 /** `1:05`. */
 function clock(ms: number): string {
@@ -316,14 +317,13 @@ function ClipRow({
         </span>
       </div>
       <div className="inline-actions clip-actions">
-        <button type="button" className="button button-small" disabled={busy} onClick={() => onPlay([1])}>
-          Tocar na {STREAM_NAMES[1]}
-        </button>
-        <button type="button" className="button button-small" disabled={busy} onClick={() => onPlay([2])}>
-          Tocar na {STREAM_NAMES[2]}
-        </button>
-        <button type="button" className="button button-small" disabled={busy} onClick={() => onPlay([1, 2])}>
-          Nas duas
+        {STREAMS.map((stream) => (
+          <button key={stream} type="button" className="button button-small" disabled={busy} onClick={() => onPlay([stream])}>
+            Tocar na {STREAM_NAMES[stream]}
+          </button>
+        ))}
+        <button type="button" className="button button-small" disabled={busy} onClick={() => onPlay(STREAMS)}>
+          Em todas
         </button>
         <button type="button" className="button button-small button-ghost" onClick={() => setPreview(!preview)}>
           {preview ? 'Fechar' : 'Prévia'}
@@ -448,14 +448,19 @@ function PauseControls({ guildId }: { guildId: string }) {
         </div>
       </div>
       <div className="inline-actions">
-        <button type="button" className="button button-primary" disabled={busy || !valid} onClick={() => start([1])}>
-          Iniciar na {STREAM_NAMES[1]}
-        </button>
-        <button type="button" className="button button-primary" disabled={busy || !valid} onClick={() => start([2])}>
-          Iniciar na {STREAM_NAMES[2]}
-        </button>
-        <button type="button" className="button button-primary" disabled={busy || !valid} onClick={() => start([1, 2])}>
-          Nas duas
+        {STREAMS.map((stream) => (
+          <button
+            key={stream}
+            type="button"
+            className="button button-primary"
+            disabled={busy || !valid}
+            onClick={() => start([stream])}
+          >
+            Iniciar na {STREAM_NAMES[stream]}
+          </button>
+        ))}
+        <button type="button" className="button button-primary" disabled={busy || !valid} onClick={() => start(STREAMS)}>
+          Em todas
         </button>
       </div>
       {!valid && <p className="error small">O contador vai de 1 segundo a 3 horas.</p>}

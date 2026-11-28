@@ -92,8 +92,8 @@ export function playerById(camp: Camp, userId: string): Player | undefined {
 /** The match slots, one per stream. */
 export const SLOTS = [1, 2];
 
-/** Whose channel each stream (and match slot) is, as the page names them. */
-export const STREAM_NAMES: Record<number, string> = { 1: 'FARINHAGM', 2: 'NOKEIMEE' };
+/** Whose channel each stream is, as the page names them; streams 1 and 2 are also the match slots. */
+export const STREAM_NAMES: Record<number, string> = { 1: 'FARINHAGM', 2: 'NOKEIMEE', 3: 'DRK34' };
 
 /** Slots with no open match, in order. */
 export function freeSlots(camp: Camp): number[] {

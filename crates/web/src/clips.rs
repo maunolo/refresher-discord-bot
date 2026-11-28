@@ -223,7 +223,7 @@ async fn delete_clip(
 
 #[derive(Deserialize)]
 struct StreamsRequest {
-    /// `[1]`, `[2]` or `[1, 2]`.
+    /// Any of 1, 2 and 3, e.g. `[3]` or `[1, 2, 3]`.
     streams: Vec<i64>,
 }
 
@@ -432,7 +432,7 @@ async fn set_volume(
     Ok(Json(volumes_dto(&state, guild_id).await?))
 }
 
-/// What stream 1's or 2's replay overlay plays. Public: the link's secret is the only key.
+/// What stream 1's, 2's or 3's replay overlay plays. Public: the link's secret is the only key.
 async fn overlay_replay(
     State(state): State<AppState>,
     Path((token, stream)): Path<(String, i64)>,

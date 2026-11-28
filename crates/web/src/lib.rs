@@ -573,7 +573,7 @@ data: 111
         let (_, body) = get(&state, "/api/guilds/111/clips", Some(&token)).await;
         assert_eq!(body["clips"][0]["title"], "Kashi 1v3");
         let play = format!("/api/guilds/111/clips/{clip_id}/play");
-        assert_eq!(post(&state, &play, Some(&token), r#"{"streams": [3]}"#).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(post(&state, &play, Some(&token), r#"{"streams": [4]}"#).await.0, StatusCode::BAD_REQUEST);
         let changes = link.changes().subscribe();
         let (status, body) = post(&state, &play, Some(&token), r#"{"streams": [2]}"#).await;
         assert_eq!(status, StatusCode::OK);
@@ -587,7 +587,7 @@ data: 111
         assert!(body["playing"]["url"].as_str().unwrap().contains("X-Amz-Signature="));
         let (_, body) = get(&state, &format!("/api/overlay/{secret}/replay/1"), None).await;
         assert_eq!(body["playing"], serde_json::Value::Null);
-        assert_eq!(get(&state, &format!("/api/overlay/{secret}/replay/3"), None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(get(&state, &format!("/api/overlay/{secret}/replay/4"), None).await.0, StatusCode::NOT_FOUND);
 
         let (status, body) = post(&state, "/api/guilds/111/replay/stop", Some(&token), r#"{"streams": [1, 2]}"#).await;
         assert_eq!(status, StatusCode::OK);
@@ -643,7 +643,10 @@ data: 111
         let changes = link.changes().subscribe();
         let (status, body) = post(&state, "/api/guilds/111/volume", Some(&token), r#"{"streams": [2], "volume": 35}"#).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["volumes"], serde_json::json!([{"stream": 1, "volume": 100}, {"stream": 2, "volume": 35}]));
+        assert_eq!(
+            body["volumes"],
+            serde_json::json!([{"stream": 1, "volume": 100}, {"stream": 2, "volume": 35}, {"stream": 3, "volume": 100}])
+        );
         assert_eq!(changes.len(), 1, "open overlays hear about it");
 
         let (_, body) = get(&state, &format!("/api/overlay/{secret}/replay/2"), None).await;

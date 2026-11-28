@@ -166,7 +166,7 @@ export interface OverlayReplay {
   volume: number;
 }
 
-/** Stream `stream`'s replay overlay (1 or 2): its replay and its pause screen. */
+/** Stream `stream`'s replay overlay (1, 2 or 3): its replay and its pause screen. */
 export function useReplay(token: string, stream: number): OverlayReplay | null {
   return useOverlayData<OverlayReplay>(token, `replay/${stream}`);
 }
