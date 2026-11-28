@@ -5,3 +5,6 @@
 /web/dist
 .cloudflare/
 /overlay/*.mov
+# Match replays and what dem-stats makes of them: hundreds of MB, and per match.
+/dems
+*.dem

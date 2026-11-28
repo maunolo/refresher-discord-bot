@@ -1585,6 +1585,19 @@ data: 111
         assert_eq!(status, StatusCode::OK);
         assert_eq!((body["status"].as_str(), body["deadlock_match_id"].as_str()), (Some("pending"), Some("139086681")));
         assert_eq!(get(&state, &path, Some(&sign_in(&state, &[222]).await)).await.0, StatusCode::NOT_FOUND);
+
+        // The replay's data, uploaded when the API won't give it, waits for the worker.
+        let demo = format!("{path}/demo");
+        let (status, body) = post(&state, &demo, Some(&token), r#"{"match_info": {}}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().starts_with("Arquivo recusado"));
+        let file = r#"{"source": "demo", "match_info": {"match_id": 145228309, "start_time": 0, "duration_s": 2038,
+            "winning_team": 0, "players": [{"account_id": 1001, "team": 0, "hero_id": 1}, {"account_id": 1002, "team": 1, "hero_id": 2}]}}"#;
+        let (status, body) = post(&state, &demo, Some(&token), file).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((body["status"].as_str(), body["deadlock_match_id"].as_str()), (Some("pending"), Some("145228309")));
+        assert_eq!(body["from_demo"], true);
+        assert_eq!(post(&state, &demo, None, file).await.0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

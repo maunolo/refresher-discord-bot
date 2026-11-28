@@ -386,6 +386,8 @@ export interface MatchStats {
     winner_side: Side;
     players: StatsPlayer[];
   } | null;
+  /** The data came from the match's replay, uploaded by an admin. */
+  from_demo: boolean;
 }
 
 export interface StatsPlayer {
@@ -479,6 +481,8 @@ export const api = {
   /** Looks the match up on the Deadlock API by this ID; the same ID again retries. */
   setDeadlockId: (matchId: string, deadlockMatchId: string) =>
     send<MatchStats>('PUT', `/api/matches/${matchId}/stats`, { deadlock_match_id: deadlockMatchId }),
+  /** The match's data from its replay (the file `dem-stats` writes), when the API won't give it. */
+  uploadDemoStats: (matchId: string, data: unknown) => post<MatchStats>(`/api/matches/${matchId}/stats/demo`, data),
   /** Who plays on a Steam account, or `null` to unlink it. */
   linkAccount: (guildId: string, accountId: string, userId: string | null) =>
     send<Record<string, never>>('PUT', `/api/guilds/${guildId}/deadlock-accounts/${accountId}`, { user_id: userId }),

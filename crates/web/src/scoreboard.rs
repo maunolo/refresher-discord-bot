@@ -1,9 +1,10 @@
 //! Each finished match's Deadlock scoreboard on the admin page: how its lookup is going, the
-//! match ID an admin gives when the bot can't find it, and which member plays on each Steam
-//! account, so the public site shows Discord names.
+//! match ID an admin gives when the bot can't find it, the replay's data an admin uploads when the
+//! API won't give it, and which member plays on each Steam account, so the public site shows
+//! Discord names.
 
 use axum::extract::{Path, State};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use refresher_core::db;
 use refresher_core::stats::{self, TEAM_SIDES};
@@ -26,6 +27,8 @@ pub struct MatchStatsDto {
     next_attempt_at: Option<i64>,
     error: Option<String>,
     scoreboard: Option<ScoreboardDto>,
+    /// The data came from the match's replay, uploaded by an admin.
+    from_demo: bool,
 }
 
 #[derive(Serialize)]
@@ -74,6 +77,7 @@ async fn stats_dto(state: &AppState, match_id: &str, guild_id: i64, finished: bo
             next_attempt_at: None,
             error: None,
             scoreboard: None,
+            from_demo: false,
         });
     };
     let links = stats::account_links(&state.db, guild_id).await?;
@@ -104,6 +108,7 @@ async fn stats_dto(state: &AppState, match_id: &str, guild_id: i64, finished: bo
         next_attempt_at: row.next_attempt_at,
         error: row.last_error,
         scoreboard,
+        from_demo: row.from_demo,
     })
 }
 
@@ -148,6 +153,26 @@ pub async fn set_deadlock_id(
     Ok(Json(stats_dto(&state, &match_id, guild_id, finished).await?))
 }
 
+/// An admin uploads the match's data from its replay (the file `dem-stats` writes); the bot builds
+/// the scoreboard from it within seconds, without the Deadlock API.
+pub async fn upload_demo_stats(
+    State(state): State<AppState>,
+    Admin(session): Admin,
+    Path(match_id): Path<String>,
+    Json(data): Json<serde_json::Value>,
+) -> Result<Json<MatchStatsDto>, ApiError> {
+    let (match_id, guild_id, finished) = admin_match(&state, &session, &match_id).await?;
+    if !finished {
+        return Err(ApiError::Conflict("A partida ainda não terminou.".to_string()));
+    }
+    stats::upload(&state.db, &match_id, &data.to_string())
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("Arquivo recusado: {e}.")))?;
+    tracing::info!(user_id = session.user_id, match_id, "match data uploaded from a replay");
+    state.link.changes().notify(guild_id as u64);
+    Ok(Json(stats_dto(&state, &match_id, guild_id, finished).await?))
+}
+
 #[derive(Deserialize)]
 pub struct AccountLinkRequest {
     /// The member who plays on the account, or `null` to unlink it.
@@ -177,5 +202,6 @@ pub async fn set_account_link(
 pub fn api_routes() -> Router<AppState> {
     Router::new()
         .route("/matches/{match_id}/stats", get(match_stats).put(set_deadlock_id))
+        .route("/matches/{match_id}/stats/demo", post(upload_demo_stats))
         .route("/guilds/{guild_id}/deadlock-accounts/{account_id}", put(set_account_link))
 }

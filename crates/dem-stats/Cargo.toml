@@ -1,0 +1,14 @@
+[package]
+name = "refresher-dem-stats"
+version.workspace = true
+edition.workspace = true
+description = "Turns a Deadlock .dem into the small match-data file the admin page takes."
+
+[[bin]]
+name = "dem-stats"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+boon-deadlock = "0.19"
+serde_json.workspace = true
