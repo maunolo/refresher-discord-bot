@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { api, type CameraConfig, type CameraSource, type OverlayLinks, type StreamCameras } from '../api';
+import { SLOTS, STREAM_NAMES } from '../camp';
 import { CopyButton } from './common';
 import { Replays } from './Replays';
 import { OverlayLink } from './OverlayLink';
@@ -31,6 +32,20 @@ function CampOverlays({ links, onReset }: { links: OverlayLinks; onReset: () => 
         O top 10 por pontos e MVPs, com vitórias e derrotas.
         Quando o camp acaba, mostra o ranking final até o próximo começar. Tamanho sugerido: 440 × 700; para mostrar mais
         jogadores, termine o link com <span className="mono">?top=15</span>.
+      </p>
+      {SLOTS.map((slot) => (
+        <OverlayLink
+          key={slot}
+          title={`Nomes no draft · vaga ${slot} · ${STREAM_NAMES[slot]}`}
+          url={links.names_urls[slot - 1]}
+          label={`Copiar o link do overlay de nomes no draft da vaga ${slot}`}
+        />
+      ))}
+      <p className="muted small">
+        Os nomes de cada time na faixa entre os bans e os picks do draft: Hiddenking à esquerda, Archmother à direita, em
+        ordem alfabética (ninguém sabe ainda quem pega qual herói). Mostra a partida aberta na vaga e some quando ela
+        termina. Fonte de navegador de 1920 × 1080 acima da do draft; para alinhar sem partida, termine o link com{' '}
+        <span className="mono">?demo=1</span>.
       </p>
       {confirming ? (
         <div className="form-actions">

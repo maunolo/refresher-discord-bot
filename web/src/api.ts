@@ -269,6 +269,8 @@ export interface OverlayLinks {
   camera_urls: string[];
   /** The pause and replay overlays: stream 1, 2, then 3. */
   replay_urls: string[];
+  /** The players' names over the draft scene: match slot 1, then 2. */
+  names_urls: string[];
 }
 
 /** A replay clip in the R2 bucket (crates/web/src/clips.rs). */

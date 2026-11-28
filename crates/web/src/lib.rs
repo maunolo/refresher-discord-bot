@@ -64,6 +64,7 @@ pub fn router(state: AppState) -> Router {
         .route("/guilds/{guild_id}/overlays", get(api::guild_overlays).post(api::reset_guild_overlays))
         .route("/overlay/{token}/votes", get(api::overlay_votes))
         .route("/overlay/{token}/ranking", get(api::overlay_ranking))
+        .route("/overlay/{token}/names/{slot}", get(api::overlay_names))
         .route("/overlay/{token}/cameras/{stream}", get(api::overlay_cameras))
         .route("/guilds/{guild_id}/cameras", get(api::guild_cameras).put(api::save_guild_cameras))
         .route("/overlay/{token}/events", get(api::overlay_events))
@@ -653,6 +654,49 @@ data: 111
         assert_eq!(body["volume"], 35);
         let (_, body) = get(&state, "/api/guilds/111/volume", Some(&token)).await;
         assert_eq!(body["volumes"][1]["volume"], 35);
+    }
+
+    #[tokio::test]
+    async fn names_overlay_lists_each_team_of_the_slots_match() {
+        use refresher_core::db;
+        let state = test_state(FakeLink {
+            guilds: vec![111],
+            names: HashMap::from([(1, "kaze".to_string()), (2, "Bia".to_string()), (3, "ana".to_string()), (4, "Zed".to_string())]),
+            ..FakeLink::default()
+        })
+        .await;
+        let pool = &state.db;
+        let secret = db::overlay_token(pool, 111).await.unwrap();
+        let names = |slot: i64| format!("/api/overlay/{secret}/names/{slot}");
+        let (status, body) = get(&state, &names(2), None).await;
+        assert_eq!(status, StatusCode::OK, "no login needed");
+        assert_eq!(body, serde_json::json!({"match_id": null, "teams": []}), "no camp yet");
+
+        let camp = db::create_camp(pool, 111, 900, 4, 4).await.unwrap();
+        db::add_players(pool, &camp.id, &[1, 2, 3, 4]).await.unwrap();
+        db::start_queue(pool, &camp.id).await.unwrap();
+        let (_, match_id) = db::create_match_in_slot(pool, &camp.id, 111, db::MatchPoints::default(), Some(2))
+            .await
+            .unwrap();
+        let (_, body) = get(&state, &names(2), None).await;
+        assert_eq!(body["match_id"], match_id);
+        let teams = body["teams"].as_array().unwrap();
+        assert_eq!((teams[0]["side"].as_str(), teams[1]["side"].as_str()), (Some("hiddenking"), Some("archmother")));
+        for team in teams {
+            let names: Vec<&str> = team["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+            assert_eq!(names.len(), 2);
+            let mut sorted = names.clone();
+            sorted.sort_by_key(|n| n.to_lowercase());
+            assert_eq!(names, sorted, "alphabetical, not by pick");
+        }
+        let mut everyone: Vec<&str> = teams.iter().flat_map(|t| t["names"].as_array().unwrap()).map(|n| n.as_str().unwrap()).collect();
+        everyone.sort();
+        assert_eq!(everyone, ["Bia", "Zed", "ana", "kaze"]);
+
+        assert_eq!(get(&state, &names(1), None).await.1["match_id"], serde_json::Value::Null, "slot 1 is free");
+        assert_eq!(get(&state, &names(3), None).await.0, StatusCode::NOT_FOUND);
+        let (_, links) = get(&state, "/api/guilds/111/overlays", Some(&sign_in(&state, &[111]).await)).await;
+        assert_eq!(links["names_urls"][1], format!("http://localhost:8080/overlay/{secret}/nomes2"));
     }
 
     #[tokio::test]

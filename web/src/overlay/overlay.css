@@ -774,3 +774,54 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Names over the draft scene (NamesOverlay.tsx), 1920×1080: each team's names in the dark band
+   between the bans (bottom at y 738) and the gold lines over the picks (top at y 826), as measured
+   on the draft scene's background (overlay/overlay draft refresher league.png). */
+.names-stage {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+}
+.names-strip {
+  position: absolute;
+  top: 750px;
+  width: 780px;
+  height: 66px;
+  display: grid;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  animation: names-in 0.4s ease-out;
+}
+.names-hiddenking {
+  left: 22px;
+  color: var(--hk);
+}
+.names-archmother {
+  left: 1118px;
+  color: var(--am);
+}
+/* The font size comes from the team's size (NamesOverlay.tsx). */
+.names-name {
+  overflow: hidden;
+  padding: 0 4px;
+  font-weight: 600;
+  line-height: 66px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+}
+.names-name + .names-name {
+  border-left: 1px solid rgba(193, 141, 82, 0.35);
+}
+@keyframes names-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

@@ -171,6 +171,19 @@ export function useReplay(token: string, stream: number): OverlayReplay | null {
   return useOverlayData<OverlayReplay>(token, `replay/${stream}`);
 }
 
+/** A match's players for the names over the draft scene. */
+export interface OverlayNames {
+  /** `null` (and no teams) while the slot has no open match. */
+  match_id: string | null;
+  /** Hiddenking, then Archmother; each in alphabetical order. */
+  teams: { side: Side; names: string[] }[];
+}
+
+/** The players of the match in slot `slot` (1 or 2). */
+export function useNames(token: string, slot: number): OverlayNames | null {
+  return useOverlayData<OverlayNames>(token, `names/${slot}`);
+}
+
 /** The camp's ranking; after a camp ends, its final ranking until another starts. */
 export function useRanking(token: string): OverlayRanking | null {
   return useOverlayData<OverlayRanking>(token, 'ranking');
