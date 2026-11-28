@@ -3,7 +3,9 @@
 //! When a match ends it's queued here. A background worker turns the bot's lobby (its party) into
 //! the Deadlock match ID, then fetches the match's data once the API has it, which takes a few
 //! minutes after the game. Matches the bot didn't make the lobby for, or whose party never
-//! resolves, wait for an admin to give the match ID.
+//! resolves, wait for an admin to give the match ID. When the API won't give a match's data at
+//! all, an admin uploads it from the match's replay instead (`crates/dem-stats`), and the worker
+//! builds the scoreboard from that.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -156,6 +158,8 @@ pub struct StatsRow {
     pub next_attempt_at: Option<i64>,
     pub last_error: Option<String>,
     pub scoreboard: Option<Scoreboard>,
+    /// The data came from an upload of the match's replay, not from the API.
+    pub from_demo: bool,
 }
 
 /// Queues a match that just ended: looked up by its party if the bot made its lobby, otherwise
@@ -181,9 +185,9 @@ pub async fn queue_in_tx(tx: &mut Transaction<'_, Sqlite>, match_id: &str) -> Re
     Ok(())
 }
 
-type RawRow = (Option<i64>, String, i64, Option<i64>, Option<String>, Option<String>);
+type RawRow = (Option<i64>, String, i64, Option<i64>, Option<String>, Option<String>, bool);
 
-fn parse_row((id, status, attempts, next_attempt_at, last_error, data): RawRow) -> Result<StatsRow> {
+fn parse_row((id, status, attempts, next_attempt_at, last_error, data, from_demo): RawRow) -> Result<StatsRow> {
     Ok(StatsRow {
         deadlock_match_id: id.map(|id| id as u64),
         status,
@@ -191,12 +195,13 @@ fn parse_row((id, status, attempts, next_attempt_at, last_error, data): RawRow) 
         next_attempt_at,
         last_error,
         scoreboard: data.map(|d| serde_json::from_str(&d)).transpose()?,
+        from_demo,
     })
 }
 
 pub async fn load(pool: &SqlitePool, match_id: &str) -> Result<Option<StatsRow>> {
     let row: Option<RawRow> = sqlx::query_as(
-        "SELECT deadlock_match_id, status, attempts, next_attempt_at, last_error, data
+        "SELECT deadlock_match_id, status, attempts, next_attempt_at, last_error, data, uploaded IS NOT NULL
          FROM match_stats WHERE match_id = ?",
     )
     .bind(match_id)
@@ -219,7 +224,8 @@ pub async fn camp_scoreboards(pool: &SqlitePool, camp_id: &str) -> Result<HashMa
         .collect()
 }
 
-/// An admin gave the match's Deadlock ID (or asked to try again): looked up right away.
+/// An admin gave the match's Deadlock ID (or asked to try again): looked up right away, from the
+/// API, even if a replay's data was uploaded before.
 pub async fn set_deadlock_id(pool: &SqlitePool, match_id: &str, deadlock_match_id: u64) -> Result<()> {
     let ts = now();
     sqlx::query(
@@ -227,7 +233,7 @@ pub async fn set_deadlock_id(pool: &SqlitePool, match_id: &str, deadlock_match_i
          VALUES (?, ?, 'pending', 0, ?, ?)
          ON CONFLICT (match_id) DO UPDATE SET deadlock_match_id = excluded.deadlock_match_id,
              status = 'pending', attempts = 0, next_attempt_at = excluded.next_attempt_at,
-             last_steam_at = NULL, last_error = NULL, updated_at = excluded.updated_at",
+             last_steam_at = NULL, last_error = NULL, uploaded = NULL, updated_at = excluded.updated_at",
     )
     .bind(match_id)
     .bind(deadlock_match_id as i64)
@@ -239,6 +245,54 @@ pub async fn set_deadlock_id(pool: &SqlitePool, match_id: &str, deadlock_match_i
 }
 
 /// Which server member plays on each Steam account.
+/// The most players an uploaded match can have: a 6v6 and then some.
+const MAX_UPLOADED_PLAYERS: usize = 32;
+
+/// A replay's data as an admin uploaded it (`crates/dem-stats` writes it): the API's metadata
+/// shape, with a winner and a team for every player.
+pub fn parse_upload(text: &str) -> Result<Metadata> {
+    let meta: Metadata = serde_json::from_str(text)
+        .map_err(|e| anyhow!("o arquivo não é o da demo (gere com o dem-stats): {e}"))?;
+    let info = &meta.match_info;
+    if deadlock::team_index(&info.winning_team).is_none() {
+        return Err(anyhow!("o arquivo não diz quem venceu"));
+    }
+    if info.players.is_empty() || info.players.len() > MAX_UPLOADED_PLAYERS {
+        return Err(anyhow!("o arquivo tem {} jogadores", info.players.len()));
+    }
+    if info.players.iter().any(|p| deadlock::team_index(&p.team).is_none()) {
+        return Err(anyhow!("um jogador do arquivo está sem time"));
+    }
+    if info.duration_s <= 0 {
+        return Err(anyhow!("o arquivo não tem o tempo da partida"));
+    }
+    Ok(meta)
+}
+
+/// An admin uploaded the match's data from its replay: the worker builds the scoreboard from it
+/// within seconds, instead of asking the API.
+pub async fn upload(pool: &SqlitePool, match_id: &str, text: &str) -> Result<()> {
+    let meta = parse_upload(text)?;
+    let deadlock_match_id = Some(meta.match_info.match_id as i64).filter(|id| *id > 0);
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO match_stats (match_id, deadlock_match_id, status, attempts, next_attempt_at, uploaded, updated_at)
+         VALUES (?, ?, 'pending', 0, ?, ?, ?)
+         ON CONFLICT (match_id) DO UPDATE SET
+             deadlock_match_id = COALESCE(excluded.deadlock_match_id, deadlock_match_id),
+             status = 'pending', attempts = 0, next_attempt_at = excluded.next_attempt_at,
+             last_error = NULL, uploaded = excluded.uploaded, updated_at = excluded.updated_at",
+    )
+    .bind(match_id)
+    .bind(deadlock_match_id)
+    .bind(ts)
+    .bind(text)
+    .bind(ts)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn account_links(pool: &SqlitePool, guild_id: i64) -> Result<HashMap<u64, i64>> {
     let rows: Vec<(i64, i64)> =
         sqlx::query_as("SELECT account_id, user_id FROM deadlock_accounts WHERE guild_id = ?")
@@ -440,15 +494,17 @@ struct Job {
     attempts: i64,
     completed_at: Option<i64>,
     last_steam_at: Option<i64>,
+    /// The match's data from its replay, uploaded by an admin.
+    uploaded: Option<String>,
 }
 
-/// Match, server, party, Deadlock match ID, tries so far, when it ended, last Steam try.
-type JobRow = (String, i64, Option<String>, Option<i64>, i64, Option<i64>, Option<i64>);
+/// Match, server, party, Deadlock match ID, tries so far, when it ended, last Steam try, upload.
+type JobRow = (String, i64, Option<String>, Option<i64>, i64, Option<i64>, Option<i64>, Option<String>);
 
 async fn due_jobs(pool: &SqlitePool, at: i64) -> Result<Vec<Job>> {
     let rows: Vec<JobRow> = sqlx::query_as(
         "SELECT s.match_id, c.guild_id, m.party_id, s.deadlock_match_id, s.attempts, m.completed_at,
-             s.last_steam_at
+             s.last_steam_at, s.uploaded
          FROM match_stats s
          JOIN camp_matches m ON m.id = s.match_id
          JOIN camps c ON c.id = m.camp_id
@@ -460,7 +516,7 @@ async fn due_jobs(pool: &SqlitePool, at: i64) -> Result<Vec<Job>> {
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(match_id, guild_id, party_id, id, attempts, completed_at, last_steam_at)| Job {
+        .map(|(match_id, guild_id, party_id, id, attempts, completed_at, last_steam_at, uploaded)| Job {
             match_id,
             guild_id,
             party_id,
@@ -468,6 +524,7 @@ async fn due_jobs(pool: &SqlitePool, at: i64) -> Result<Vec<Job>> {
             attempts,
             completed_at,
             last_steam_at,
+            uploaded,
         })
         .collect())
 }
@@ -530,8 +587,50 @@ async fn fetch_scoreboard(api: &dyn Api, meta: &Metadata) -> Result<Scoreboard> 
     build_scoreboard(meta, &catalog, &names)
 }
 
+/// Tries at building an uploaded match's scoreboard (the API's hero and item names can fail for a
+/// moment), a minute apart.
+const UPLOAD_TRIES: i64 = 5;
+const UPLOAD_RETRY_S: i64 = 60;
+
+/// The scoreboard from a replay's uploaded data: like the API's, with heroes and items named from
+/// the API's catalog. The replay doesn't say when the match was played, so the match's own time
+/// stands in.
+async fn process_upload(pool: &SqlitePool, api: &dyn Api, job: &Job, text: &str, at: i64) -> Result<bool> {
+    let built = match parse_upload(text) {
+        Ok(mut meta) => {
+            if meta.match_info.start_time <= 0 {
+                let ended = job.completed_at.unwrap_or(at);
+                meta.match_info.start_time = ended - meta.match_info.duration_s;
+            }
+            fetch_scoreboard(api, &meta).await
+        }
+        Err(err) => Err(err),
+    };
+    match built {
+        Ok(board) => {
+            save_ready(pool, &job.match_id, &board).await?;
+            auto_link(pool, job.guild_id, &job.match_id, &board).await?;
+            Ok(true)
+        }
+        Err(err) => {
+            let attempts = job.attempts + 1;
+            let message = format!("Não deu para montar o placar do arquivo da demo: {err}");
+            if attempts >= UPLOAD_TRIES {
+                update(pool, &job.match_id, FAILED, None, attempts, None, Some(&message)).await?;
+                Ok(true)
+            } else {
+                update(pool, &job.match_id, PENDING, None, attempts, Some(at + UPLOAD_RETRY_S), Some(&message)).await?;
+                Ok(false)
+            }
+        }
+    }
+}
+
 /// One try at a match at `at`; says whether anything an admin sees changed.
 async fn process(pool: &SqlitePool, api: &dyn Api, budget: &mut SteamBudget, job: &Job, at: i64) -> Result<bool> {
+    if let Some(text) = &job.uploaded {
+        return process_upload(pool, api, job, text, at).await;
+    }
     let Some(id) = job.deadlock_match_id else {
         let Some(party) = job.party_id.as_deref() else {
             update(pool, &job.match_id, NEEDS_ID, None, 0, None, None).await?;
@@ -753,6 +852,25 @@ mod tests {
         assert!(board.players.iter().filter(|p| p.steam_name.is_some()).count() >= 6);
     }
 
+    /// A replay's file from `dem-stats` with the real API's catalog:
+    /// `DEM_JSON=dems/145228309.json cargo test -p refresher-core real_demo_file -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "needs a dem-stats file and calls the Deadlock API"]
+    async fn real_demo_file_with_the_api_catalog() {
+        let path = std::env::var("DEM_JSON").expect("DEM_JSON=path/to/match.json");
+        let meta = parse_upload(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let board = fetch_scoreboard(&HttpApi::new(None).unwrap(), &meta).await.unwrap();
+        for p in &board.players {
+            let items: Vec<&str> = p.items.iter().map(|i| i.name.as_str()).collect();
+            println!(
+                "{} {:<14} {:>2}/{:>2}/{:>2} {:>6} souls {:>6} dmg  {:?}  {}",
+                p.team, p.hero, p.kills, p.deaths, p.assists, p.souls, p.damage,
+                p.steam_name.as_deref().unwrap_or("-"), items.join(", ")
+            );
+        }
+        assert!(board.players.iter().all(|p| p.hero_image.is_some() && !p.items.is_empty()));
+    }
+
     #[derive(Default)]
     struct FakeApi {
         match_id: Option<u64>,
@@ -858,6 +976,56 @@ mod tests {
         assert_eq!(row.scoreboard.unwrap().players.len(), 2);
         assert_eq!(*api.calls.lock().unwrap(), [false]);
         assert_eq!(account_links(&pool, 1).await.unwrap(), HashMap::from([(100, king), (200, arch)]));
+    }
+
+    #[tokio::test]
+    async fn an_uploaded_replay_becomes_the_scoreboard_without_the_api() {
+        let pool = memory_db().await;
+        let (match_id, king, arch) = finished_match(&pool, None).await;
+        assert_eq!(load(&pool, &match_id).await.unwrap().unwrap().status, NEEDS_ID);
+        assert!(upload(&pool, &match_id, "{}").await.is_err(), "not the converter's file");
+        let mut meta = serde_json::json!({
+            "source": "demo",
+            "match_info": {
+                "match_id": 145228309,
+                "start_time": 0,
+                "duration_s": 2038,
+                "winning_team": 1,
+                "players": [
+                    {"account_id": 100, "team": 0, "hero_id": 1, "kills": 4, "deaths": 8, "assists": 17, "net_worth": 38196,
+                     "items": [{"item_id": 7, "game_time_s": 0, "sold_time_s": 0}, {"item_id": 5, "game_time_s": 1, "sold_time_s": 0}],
+                     "stats": [{"player_damage": 33604, "boss_damage": 925, "player_healing": 379}]},
+                    {"account_id": 200, "team": 1, "hero_id": 2, "kills": 10, "deaths": 4, "assists": 14, "net_worth": 32521,
+                     "items": [], "stats": [{"player_damage": 31010, "boss_damage": 5637, "player_healing": 5083}]}
+                ]
+            }
+        });
+        meta["match_info"]["winning_team"] = serde_json::json!(5);
+        assert!(upload(&pool, &match_id, &meta.to_string()).await.is_err(), "no winner");
+        meta["match_info"]["winning_team"] = serde_json::json!(1);
+        upload(&pool, &match_id, &meta.to_string()).await.unwrap();
+        let row = load(&pool, &match_id).await.unwrap().unwrap();
+        assert_eq!((row.status.as_str(), row.deadlock_match_id, row.from_demo), (PENDING, Some(145228309), true));
+
+        // The API never has the match, and isn't asked for it.
+        let api = FakeApi::default();
+        let at = row.next_attempt_at.unwrap();
+        assert_eq!(step(&pool, &api, &mut SteamBudget::new(false), at).await.unwrap(), HashSet::from([1]));
+        assert!(api.calls.lock().unwrap().is_empty());
+        let row = load(&pool, &match_id).await.unwrap().unwrap();
+        assert_eq!(row.status, READY);
+        let board = row.scoreboard.unwrap();
+        assert_eq!((board.winning_team, board.duration_s, board.deadlock_match_id), (1, 2038, 145228309));
+        assert_eq!(board.start_time, ended_at(&pool, &match_id).await - 2038, "the match's own time");
+        let wraith = &board.players[0];
+        assert_eq!((wraith.hero.as_str(), wraith.kills, wraith.souls, wraith.damage), ("Wraith", 4, 38196, 33604));
+        let items: Vec<&str> = wraith.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(items, ["Diviner's Kevlar", "Swift Striker"], "in the replay's order");
+        assert_eq!(account_links(&pool, 1).await.unwrap(), HashMap::from([(100, king), (200, arch)]));
+
+        // Giving the ID afterwards goes back to the API.
+        set_deadlock_id(&pool, &match_id, 145228309).await.unwrap();
+        assert!(!load(&pool, &match_id).await.unwrap().unwrap().from_demo);
     }
 
     #[tokio::test]

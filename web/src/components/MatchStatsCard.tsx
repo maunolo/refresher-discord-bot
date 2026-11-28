@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 
 import { api, type Camp, type Match, type MatchStats, type StatsPlayer } from '../api';
 import { SIDES, SIDE_LABEL, playerName } from '../camp';
@@ -23,6 +23,7 @@ function souls(n: number): string {
 function statusText(stats: MatchStats): string {
   switch (stats.status) {
     case 'pending':
+      if (stats.from_demo) return 'Montando o placar com o arquivo da demo…';
       if (!stats.deadlock_match_id) return 'Procurando a partida pelo lobby do bot na API do Deadlock…';
       return stats.next_attempt_at
         ? `Esperando a API do Deadlock ter os dados da partida. Próxima tentativa às ${at(stats.next_attempt_at)}.`
@@ -70,9 +71,74 @@ function AccountSelect({
   );
 }
 
+/** The converter's command, for the help line. */
+const DEM_STATS = 'cargo run --release -p refresher-dem-stats -- partida.dem';
+
+/**
+ * Sends the match's data from its replay: the `.json` the converter (`crates/dem-stats`) writes
+ * from the `.dem`, for when the Deadlock API won't give a custom match's data.
+ */
+function DemoUpload({ matchId, busy, onDone }: { matchId: string; busy: boolean; onDone: (stats: MatchStats) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const choose = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    if (file.name.toLowerCase().endsWith('.dem')) {
+      setError('Essa é a demo inteira: converta antes com o comando abaixo e envie o .json que ele gera.');
+      return;
+    }
+    setSending(true);
+    try {
+      const data: unknown = JSON.parse(await file.text());
+      onDone(await api.uploadDemoStats(matchId, data));
+    } catch (err) {
+      setError(err instanceof SyntaxError ? 'O arquivo não é um .json.' : (err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <div className="stack stats-demo">
+      <input
+        ref={input}
+        id={`demo-file-${matchId}`}
+        className="visually-hidden"
+        type="file"
+        accept=".json,application/json"
+        disabled={busy || sending}
+        onChange={(e) => void choose(e)}
+      />
+      <div className="form-actions">
+        <button
+          type="button"
+          className="button button-small button-ghost"
+          disabled={busy || sending}
+          onClick={() => input.current?.click()}
+        >
+          {sending ? 'Enviando…' : 'Enviar arquivo da demo'}
+        </button>
+      </div>
+      <span className="muted small">
+        Sem dados na API (partidas custom às vezes ficam restritas)? Baixe a demo da partida e converta no seu computador
+        com <span className="mono">{DEM_STATS}</span>: ele gera um .json de poucos KB para enviar aqui.
+      </span>
+      {error && (
+        <p className="error small" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /**
  * A finished match's scoreboard from the Deadlock API, which the public site's match history shows.
- * The bot looks it up by its lobby; without one, an admin gives the match ID.
+ * The bot looks it up by its lobby; without one, an admin gives the match ID, or uploads the data
+ * from the match's replay.
  */
 export function MatchStatsCard({ camp, match }: { camp: Camp; match: Match }) {
   const live = useLive();
@@ -127,6 +193,7 @@ export function MatchStatsCard({ camp, match }: { camp: Camp; match: Match }) {
           Placar do Deadlock
         </h2>
         {data.deadlock_match_id && <span className="mono muted small">#{data.deadlock_match_id}</span>}
+        {data.from_demo && data.status === 'ready' && <span className="chip">da demo</span>}
       </div>
       {data.status !== 'ready' && <p className={data.status === 'failed' ? 'error small' : 'small'}>{statusText(data)}</p>}
       {data.status === 'needs_id' && data.error && <p className="muted small">{data.error}</p>}
@@ -214,6 +281,16 @@ export function MatchStatsCard({ camp, match }: { camp: Camp; match: Match }) {
             </button>
           </div>
         )
+      )}
+      {data.status !== 'none' && (
+        <DemoUpload
+          matchId={match.id}
+          busy={busy}
+          onDone={(updated) => {
+            stats.replace(updated);
+            setChangingId(false);
+          }}
+        />
       )}
       {error && (
         <p className="error small" role="alert">
