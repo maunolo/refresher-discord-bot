@@ -564,6 +564,8 @@ pub struct OverlayLinksDto {
     camera_urls: Vec<String>,
     /// The pause and replay overlays, one per stream: 1, 2 and 3.
     replay_urls: Vec<String>,
+    /// The players' names over the draft scene, one overlay per match slot: slot 1, then slot 2.
+    names_urls: Vec<String>,
 }
 
 fn overlay_links(state: &AppState, token: &str) -> OverlayLinksDto {
@@ -578,6 +580,7 @@ fn overlay_links(state: &AppState, token: &str) -> OverlayLinksDto {
             .iter()
             .map(|n| format!("{base}/overlay/{token}/replay{n}"))
             .collect(),
+        names_urls: db::SLOTS.iter().map(|n| format!("{base}/overlay/{token}/nomes{n}")).collect(),
     }
 }
 
@@ -787,6 +790,57 @@ pub async fn overlay_votes(
     Ok(Json(OverlayVotesDto {
         votes: voting.into_iter().map(|m| overlay_vote_dto(&camp, m, &profiles)).collect(),
     }))
+}
+
+#[derive(Serialize)]
+pub struct OverlayNamesDto {
+    /// The slot's open match; `null` (and no teams) while the slot is free.
+    match_id: Option<String>,
+    /// Hiddenking, then Archmother.
+    teams: Vec<OverlayNamesTeamDto>,
+}
+
+#[derive(Serialize)]
+struct OverlayNamesTeamDto {
+    side: &'static str,
+    /// In alphabetical order: nobody knows yet who picks which hero.
+    names: Vec<String>,
+}
+
+/// The players of the open match in `slot` (1 or 2), for the names over the draft scene. Public:
+/// the link's secret is the only key.
+pub async fn overlay_names(
+    State(state): State<AppState>,
+    Path((token, slot)): Path<(String, i64)>,
+) -> Result<Json<OverlayNamesDto>, ApiError> {
+    let guild_id = overlay_guild(&state, &token).await?;
+    if !db::SLOTS.contains(&slot) {
+        return Err(ApiError::NotFound);
+    }
+    let camp = db::load_active_for_guild(&state.db, guild_id as i64).await?;
+    let Some(open) = camp.as_ref().and_then(|c| c.open_matches.iter().find(|m| m.row.slot == slot)) else {
+        return Ok(Json(OverlayNamesDto { match_id: None, teams: Vec::new() }));
+    };
+    let user_ids: Vec<u64> = open.players.iter().map(|p| p.user_id as u64).collect();
+    let profiles = state.link.profiles(guild_id, &user_ids).await;
+    let teams = ["hiddenking", "archmother"]
+        .into_iter()
+        .map(|side| {
+            let mut names: Vec<String> = open
+                .players
+                .iter()
+                .filter(|p| p.side == side)
+                .map(|p| {
+                    profiles
+                        .get(&(p.user_id as u64))
+                        .map_or_else(|| p.user_id.to_string(), |profile| profile.name.clone())
+                })
+                .collect();
+            names.sort_by_key(|name| name.to_lowercase());
+            OverlayNamesTeamDto { side, names }
+        })
+        .collect();
+    Ok(Json(OverlayNamesDto { match_id: Some(open.row.id.clone()), teams }))
 }
 
 #[derive(Serialize)]
