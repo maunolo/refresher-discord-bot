@@ -7,8 +7,9 @@ use sqlx::SqlitePool;
 
 use crate::db::now;
 
-/// One stream's replay overlay each, like the cameras.
-pub const STREAMS: [i64; 2] = [1, 2];
+/// One pause and replay overlay per stream: FARINHAGM, NOKEIMEE and DRK34. Only the first two have
+/// cameras and match slots.
+pub const STREAMS: [i64; 3] = [1, 2, 3];
 /// A clip can be up to 1 GB, minutes of 1080p.
 pub const MAX_BYTES: i64 = 1024 * 1024 * 1024;
 const MAX_TITLE: usize = 80;
@@ -146,7 +147,7 @@ pub async fn delete(pool: &SqlitePool, guild_id: i64, id: &str) -> Result<()> {
 
 pub(crate) fn check_streams(streams: &[i64]) -> Result<()> {
     if streams.is_empty() || streams.iter().any(|s| !STREAMS.contains(s)) {
-        return Err(anyhow!("escolha a transmissão 1, a 2 ou as duas"));
+        return Err(anyhow!("escolha as transmissões: 1, 2 ou 3"));
     }
     Ok(())
 }
@@ -244,7 +245,7 @@ mod tests {
         assert!(list(&pool, 2).await.unwrap().is_empty(), "other servers don't see it");
         assert!(get(&pool, 2, &clip.id).await.unwrap().is_none());
 
-        assert!(play(&pool, 1, &clip.id, &[3]).await.is_err());
+        assert!(play(&pool, 1, &clip.id, &[4]).await.is_err());
         play(&pool, 1, &clip.id, &[1, 2]).await.unwrap();
         let first = plays(&pool, 1).await.unwrap();
         assert_eq!(first.iter().map(|p| p.stream).collect::<Vec<_>>(), [1, 2]);

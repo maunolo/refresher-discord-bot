@@ -11,14 +11,14 @@ import './overlay.css';
 // `/overlay/{secret}/votacao` (optionally `?partida=1` for one match's vote),
 // `/overlay/{secret}/ranking` (optionally `?top=15`, 10 by default), and
 // `/overlay/{secret}/cameras1` and `cameras2`, one per stream (optionally `?debug=1` or `?demo=1`),
-// and `/overlay/{secret}/replay1` and `replay2`, the replay clips per stream.
+// and `/overlay/{secret}/replay1`, `replay2` and `replay3`, the pause and replays per stream.
 const path = overlayPath();
 const query = new URLSearchParams(window.location.search);
 const slot = Number(query.get('partida')) || null;
 const top = Math.min(Math.max(Number(query.get('top')) || 10, 1), 30);
 const flag = (name: string) => query.has(name) && query.get(name) !== '0';
 const cameraStream = /^cameras([12])$/.exec(path?.overlay ?? '');
-const replayStream = /^replay([12])$/.exec(path?.overlay ?? '');
+const replayStream = /^replay([123])$/.exec(path?.overlay ?? '');
 
 function Overlay() {
   if (path?.overlay === 'votacao') return <VoteOverlay token={path.token} slot={slot} />;

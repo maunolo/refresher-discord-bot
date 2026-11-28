@@ -125,7 +125,7 @@ mod tests {
     #[tokio::test]
     async fn pauses_count_down_per_stream() {
         let pool = memory_db().await;
-        assert!(start(&pool, 1, &[3], 60_000, "").await.is_err());
+        assert!(start(&pool, 1, &[4], 60_000, "").await.is_err());
         assert!(start(&pool, 1, &[1], 0, "").await.is_err());
         start(&pool, 1, &[1, 2], 5 * 60_000, "  ").await.unwrap();
         let pauses = list(&pool, 1).await.unwrap();

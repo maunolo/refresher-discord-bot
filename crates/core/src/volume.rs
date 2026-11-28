@@ -71,16 +71,16 @@ mod tests {
     #[tokio::test]
     async fn each_stream_keeps_its_own_volume() {
         let pool = memory_db().await;
-        assert_eq!(list(&pool, 1).await.unwrap(), vec![(1, 100), (2, 100)], "full volume until set");
-        assert!(set(&pool, 1, &[3], 50).await.is_err());
+        assert_eq!(list(&pool, 1).await.unwrap(), vec![(1, 100), (2, 100), (3, 100)], "full volume until set");
+        assert!(set(&pool, 1, &[4], 50).await.is_err());
         assert!(set(&pool, 1, &[1], 101).await.is_err());
         assert!(set(&pool, 1, &[1], -1).await.is_err());
 
         set(&pool, 1, &[2], 40).await.unwrap();
         assert_eq!(get(&pool, 1, 1).await.unwrap(), 100);
         assert_eq!(get(&pool, 1, 2).await.unwrap(), 40);
-        set(&pool, 1, &[1, 2], 0).await.unwrap();
-        assert_eq!(list(&pool, 1).await.unwrap(), vec![(1, 0), (2, 0)]);
+        set(&pool, 1, &[1, 3], 0).await.unwrap();
+        assert_eq!(list(&pool, 1).await.unwrap(), vec![(1, 0), (2, 40), (3, 0)]);
         assert_eq!(get(&pool, 2, 2).await.unwrap(), 100, "per server");
     }
 }

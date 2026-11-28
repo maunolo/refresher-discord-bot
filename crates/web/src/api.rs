@@ -562,7 +562,7 @@ pub struct OverlayLinksDto {
     ranking_url: String,
     /// The commentators' cameras, one overlay per stream: stream 1, then stream 2.
     camera_urls: Vec<String>,
-    /// The replay clips, one overlay per stream.
+    /// The pause and replay overlays, one per stream: 1, 2 and 3.
     replay_urls: Vec<String>,
 }
 

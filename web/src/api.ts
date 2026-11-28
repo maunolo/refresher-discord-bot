@@ -267,7 +267,7 @@ export interface OverlayLinks {
   ranking_url: string;
   /** The commentators' cameras: stream 1, then stream 2. */
   camera_urls: string[];
-  /** The replay clips: stream 1, then stream 2. */
+  /** The pause and replay overlays: stream 1, 2, then 3. */
   replay_urls: string[];
 }
 
