@@ -9,6 +9,7 @@ const COLABORADORES = [
   { nome: "Aqua" },
   { nome: "Atlas_sw" },
   { nome: "Rique" },
+  { nome: "Liznebulosa" },
 ];
 
 (function () {

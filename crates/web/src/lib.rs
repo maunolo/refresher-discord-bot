@@ -596,6 +596,49 @@ data: 111
     }
 
     #[tokio::test]
+    async fn the_site_shows_numbered_replays_and_keeps_the_rest_private() {
+        let state = test_state(FakeLink::default()).await;
+        let mut config = (*state.config).clone();
+        config.r2 = Some(refresher_core::r2::R2Config {
+            account_id: "acc".to_string(),
+            access_key_id: "key".to_string(),
+            secret_access_key: "secret".to_string(),
+            bucket: "clips-bucket".to_string(),
+        });
+        let state = AppState { config: Arc::new(config), ..state };
+        let mut ids = Vec::new();
+        for (guild, title) in [(111, "dia 1 - 2"), (111, "dia 1 - 1"), (111, "Kashi 1v3"), (222, "1")] {
+            let clip = refresher_core::clips::create(&state.db, guild, title, "video/mp4", 1000).await.unwrap();
+            refresher_core::clips::mark_ready(&state.db, guild, &clip.id, 1000, Some(30_000)).await.unwrap();
+            ids.push(clip.id);
+        }
+        let uploading = refresher_core::clips::create(&state.db, 111, "dia 1 - 3", "video/mp4", 1000).await.unwrap();
+        ids.push(uploading.id);
+
+        let (status, _, body) = fetch(&state, site_request("/api/replays").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        let replays: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(replays.as_array().unwrap().len(), 2);
+        assert_eq!(replays[0]["dia"], 1);
+        assert_eq!(replays[0]["partida"], 1);
+        assert_eq!(replays[1]["url"], format!("replays/{}", ids[0]));
+        let (_, _, body) = fetch(&state, site_request("/replays.js").body(Body::empty()).unwrap()).await;
+        assert!(body.contains("window.REPLAYS = ["), "{body}");
+        assert!(!body.contains("X-Amz"), "no signed links on the page");
+
+        let video = |id: &str| site_request(&format!("/replays/{id}")).body(Body::empty()).unwrap();
+        let (status, headers, _) = fetch(&state, video(&ids[0])).await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        let location = headers["location"].to_str().unwrap();
+        assert!(location.contains(&format!("clips/111/{}.mp4?", ids[0])), "{location}");
+        assert!(location.contains("X-Amz-Signature="));
+        assert_eq!(headers["cache-control"], "no-store");
+        for private in &ids[2..] {
+            assert_eq!(fetch(&state, video(private)).await.0, StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
     async fn pause_screen_counts_down_on_the_replay_overlay() {
         let link = Arc::new(FakeLink {
             guilds: vec![111],
