@@ -226,6 +226,7 @@ section[id] { scroll-margin-top: 80px; } /* o menu fixo não cobre o título ao 
 .replay + .replay { border-top: 1px solid var(--line); }
 .replay video { display: block; position: relative; z-index: 101; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #050f0f; }
 .replay figcaption { padding: 10px 18px 12px; color: var(--muted); overflow-wrap: anywhere; }
+.replays-more { margin-top: 24px; text-align: center; }
 .replays-empty { text-align: center; color: var(--muted); }
 /* Como na live, o vídeo fica por cima do filtro de fita VHS */
 .nav ~ .replays { z-index: auto; }
