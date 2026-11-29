@@ -21,7 +21,7 @@ pub async fn create_custom_match(
     let mut body = serde_json::json!({
         "game_mode": "normal",
         "min_roster_size": 12,
-        "is_publicly_visible": false,
+        "is_publicly_visible": true,
         "duplicate_heroes_enabled": false
     });
     if let Some(region) = server_region {
