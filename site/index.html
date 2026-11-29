@@ -23,7 +23,7 @@
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=20261118a">
   <link rel="preload" href="assets/fonts/VALVEOracle-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/VALVEOracle-Medium.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="style.css?v=20261128f">
+  <link rel="stylesheet" href="style.css?v=20261128g">
 </head>
 <body>
   <!-- Patronos fixos nas bordas da tela (metade de cada um aparece): Hidden King à esquerda e
@@ -391,6 +391,26 @@
           grid.appendChild(card);
         });
         panel.appendChild(grid);
+
+        // Só as duas primeiras partidas ficam à vista; "Ver mais" abre as outras
+        const extras = [...grid.children].slice(2);
+        if (!extras.length) return;
+        grid.id = "replays-grid-" + (i + 1);
+        const wrap = el("div", "replays-more"), btn = el("button", "btn btn-ghost");
+        const more = t("span", "players.more", "Ver mais"), less = t("span", "players.less", "Ver menos");
+        btn.type = "button"; btn.setAttribute("aria-controls", grid.id);
+        btn.append(more, less); wrap.appendChild(btn); panel.appendChild(wrap);
+        const show = (open) => {
+          extras.forEach((c) => { c.hidden = !open; if (!open) c.querySelectorAll("video").forEach((v) => v.pause()); });
+          btn.setAttribute("aria-expanded", String(open));
+          more.hidden = open; less.hidden = !open;
+        };
+        show(false);
+        btn.addEventListener("click", () => {
+          const open = btn.getAttribute("aria-expanded") !== "true";
+          show(open);
+          if (!open) section.scrollIntoView({ block: "start" });
+        });
       });
 
       // O vídeo só começa a carregar quando chega perto da tela; tocar um pausa os outros
