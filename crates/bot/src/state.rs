@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
@@ -18,6 +18,17 @@ pub struct Data {
     pub locks: Arc<Mutex<HashMap<u64, Arc<Mutex<()>>>>>,
     /// Tells open admin pages when a server's camp changed.
     pub changes: Changes,
+    /// Camps whose messages wait for a redraw (see `sync::redraw_soon`), and which ones.
+    pub redraws: Arc<std::sync::Mutex<HashSet<(String, Redraw)>>>,
+}
+
+/// Which of a camp's messages a redraw updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Redraw {
+    /// The queue message and the check-in message.
+    Board,
+    /// Those and every open match's message.
+    All,
 }
 
 impl Data {

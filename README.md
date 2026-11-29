@@ -66,6 +66,8 @@ The camp's text channel gets:
 
 With a **Canal da fila** picked on **Configurações**, that channel gets the camp's **check-in message** (see [Check-in](#check-in)): **Entrar na fila** / **Sair da fila**, and who is in.
 
+The buttons answer at once, privately, even when many players press them together; the messages they change update a moment later, once for a burst of presses.
+
 There are no slash commands. On startup the bot clears the old `/camp` command from each server and strips the admin buttons from existing camp messages; any old admin button still clicked answers with a link to the admin page.
 
 ## Match flow
