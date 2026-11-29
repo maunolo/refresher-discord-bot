@@ -7,8 +7,37 @@ use sqlx::SqlitePool;
 use crate::db::{self, CampState, MatchPlayerRow, OpenMatch, RefreshChange};
 use crate::discord::Discord;
 use crate::settings::GuildSettings;
-use crate::state::{with_guild_lock, Data};
+use crate::state::{with_guild_lock, Data, Redraw};
 use crate::voice::{self, VoiceDest};
+
+/// Redraws a camp's messages in the background, under the server's lock, once for a burst of
+/// changes: while a redraw waits for its turn, more requests join it, and it shows the camp as it
+/// is when it runs. For buttons many players press at once, which then never wait on Discord's
+/// message edits.
+pub fn redraw_soon(discord: &Discord, data: &Data, guild_id: u64, camp_id: &str, kind: Redraw) {
+    let key = (camp_id.to_string(), kind);
+    if !data.redraws.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
+        return;
+    }
+    let (discord, data) = (discord.clone(), data.clone());
+    tokio::spawn(async move {
+        let result = with_guild_lock(&data, guild_id, || async {
+            // From here on, a new change needs a new redraw: this one may have read the camp already.
+            data.redraws.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            let Some(state) = db::load_camp(&data.db, &key.0).await? else {
+                return Ok(());
+            };
+            match kind {
+                Redraw::Board => redraw_board(&discord, &data.db, &state).await,
+                Redraw::All => redraw_all(&discord, &data.db, &state).await,
+            }
+        })
+        .await;
+        if let Err(err) = result {
+            tracing::warn!(camp = %key.0, error = %err, "failed to redraw the camp's messages");
+        }
+    });
+}
 
 /// The camp's message in its channel, and its check-in message if it has one.
 pub async fn redraw_board(discord: &Discord, pool: &SqlitePool, state: &CampState) -> Result<()> {

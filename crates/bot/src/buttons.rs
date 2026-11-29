@@ -9,9 +9,10 @@ use serenity::all::{
 
 use crate::db::{self, CheckIn, RefreshOutcome};
 use crate::discord::Discord;
-use crate::state::{with_guild_lock, Data};
+use crate::state::{with_guild_lock, Data, Redraw};
 use crate::sync;
 
+/// A private answer, before `ack`.
 async fn ephemeral(
     ctx: &Context,
     interaction: &ComponentInteraction,
@@ -49,16 +50,28 @@ async fn followup(ctx: &Context, interaction: &ComponentInteraction, text: impl 
         .await;
 }
 
+/// A button's private answer: a followup, the click being acknowledged already.
+async fn reply(ctx: &Context, interaction: &ComponentInteraction, text: impl Into<String>) -> Result<()> {
+    followup(ctx, interaction, text).await;
+    Ok(())
+}
+
 pub async fn handle(ctx: &Context, data: &Data, interaction: &ComponentInteraction) -> Result<()> {
     let Some(guild_id) = interaction.guild_id else {
         return ephemeral(ctx, interaction, "Use isso em um servidor.").await;
     };
+    // Discord gives up on a click not answered within 3 seconds, and many players press at once:
+    // answer before waiting for the server's lock, and reply in a followup.
+    ack(ctx, interaction).await?;
     let result = with_guild_lock(data, guild_id.get(), || async {
         handle_locked(ctx, data, interaction).await
     })
     .await;
     // A vote and the like: open admin pages reload the camp.
     data.changes.notify(guild_id.get());
+    if result.is_err() {
+        followup(ctx, interaction, "Algo deu errado. Tente de novo.").await;
+    }
     result
 }
 
@@ -79,7 +92,7 @@ async fn handle_locked(ctx: &Context, data: &Data, interaction: &ComponentIntera
         ["queue_out", camp_id] => check_in(ctx, data, interaction, camp_id, false).await,
         // Admin buttons left on messages from before the admin page.
         _ => {
-            ephemeral(
+            reply(
                 ctx,
                 interaction,
                 format!(
@@ -105,13 +118,13 @@ async fn vote_choice(
     let discord = Discord::from(ctx);
     match db::vote_refresh_choice(&data.db, &match_id, user_id, want_refresh).await? {
         RefreshOutcome::AlreadyUsed => {
-            ephemeral(ctx, interaction, "A votação desta partida já acabou.").await
+            reply(ctx, interaction, "A votação desta partida já acabou. A mensagem da partida mostra o resultado.").await
         }
         RefreshOutcome::NotInMatch => {
-            ephemeral(ctx, interaction, "Você não está nesta partida.").await
+            reply(ctx, interaction, "Você não está nesta partida.").await
         }
         RefreshOutcome::AlreadyVoted => {
-            ephemeral(ctx, interaction, "Você já votou.").await
+            reply(ctx, interaction, "Você já votou.").await
         }
         RefreshOutcome::Recorded {
             refresh,
@@ -120,22 +133,18 @@ async fn vote_choice(
             total,
             needed,
         } => {
-            ack(ctx, interaction).await?;
-            if let Some(state) = db::load_camp(&data.db, camp_id).await? {
-                sync::redraw_all(&discord, &data.db, &state).await?;
-                followup(
-                    ctx,
-                    interaction,
-                    format!(
-                        "Voto registrado. Refresh {refresh}/{needed} · Manter times {keep} · Votos {voted}/{total}"
-                    ),
-                )
-                .await;
+            followup(
+                ctx,
+                interaction,
+                format!("Voto registrado. Refresh {refresh}/{needed} · Manter times {keep} · Votos {voted}/{total}"),
+            )
+            .await;
+            if let Some(guild_id) = interaction.guild_id {
+                sync::redraw_soon(&discord, data, guild_id.get(), camp_id, Redraw::All);
             }
             Ok(())
         }
         RefreshOutcome::Kept { voted, total } => {
-            ack(ctx, interaction).await?;
             let state = db::load_camp(&data.db, camp_id)
                 .await?
                 .ok_or_else(|| anyhow!("camp não encontrado"))?;
@@ -152,7 +161,6 @@ async fn vote_choice(
             Ok(())
         }
         RefreshOutcome::Refreshed(change) => {
-            ack(ctx, interaction).await?;
             let guild_id = interaction.guild_id.ok_or_else(|| anyhow!("Use isso em um servidor."))?;
             let state = db::load_camp(&data.db, camp_id)
                 .await?
@@ -176,18 +184,19 @@ async fn check_in(
     checked_in: bool,
 ) -> Result<()> {
     let user_id = interaction.user.id.get() as i64;
-    let reply = match db::set_checked_in(&data.db, camp_id, user_id, checked_in).await? {
+    let text = match db::set_checked_in(&data.db, camp_id, user_id, checked_in).await? {
         CheckIn::Closed => "A fila deste camp está fechada.",
         CheckIn::NotOnRoster => "Só quem está no elenco do camp pode entrar na fila. Fale com um admin.",
         CheckIn::Removed => "Um admin te removeu do camp. Fale com um admin para voltar.",
         CheckIn::Unchanged if checked_in => "Você já está na fila.",
         CheckIn::Unchanged => "Você já está fora da fila.",
         CheckIn::Changed => {
-            ack(ctx, interaction).await?;
             let state = db::load_camp(&data.db, camp_id)
                 .await?
                 .ok_or_else(|| anyhow!("camp não encontrado"))?;
-            sync::redraw_board(&Discord::from(ctx), &data.db, &state).await?;
+            if let Some(guild_id) = interaction.guild_id {
+                sync::redraw_soon(&Discord::from(ctx), data, guild_id.get(), camp_id, Redraw::Board);
+            }
             let playing = state
                 .open_matches
                 .iter()
@@ -197,11 +206,10 @@ async fn check_in(
                 (false, true) => "Você saiu da fila: termine a partida atual. Depois, as partidas novas não te sorteiam até você clicar em **Entrar na fila** de novo. Seu lugar e seus pontos continuam.",
                 (false, false) => "Você saiu da fila: as partidas novas não te sorteiam até você clicar em **Entrar na fila** de novo. Seu lugar e seus pontos continuam.",
             };
-            followup(ctx, interaction, text).await;
-            return Ok(());
+            return reply(ctx, interaction, text).await;
         }
     };
-    ephemeral(ctx, interaction, reply).await
+    reply(ctx, interaction, text).await
 }
 
 /// Shows a captain the draft's invite link, in case the DM didn't arrive.
@@ -217,7 +225,7 @@ async fn captain_link(
         .await?
         .ok_or_else(|| anyhow!("camp não encontrado"))?;
     let Some(open) = state.open_matches.iter().find(|m| m.row.id == match_id) else {
-        return ephemeral(ctx, interaction, "Partida não encontrada.").await;
+        return reply(ctx, interaction, "Partida não encontrada.").await;
     };
     let user_id = interaction.user.id.get() as i64;
     let Some(captain) = open
@@ -225,17 +233,12 @@ async fn captain_link(
         .iter()
         .find(|p| p.user_id == user_id && p.is_captain)
     else {
-        return ephemeral(
-            ctx,
-            interaction,
-            "Só os capitães desta partida têm link do draft.",
-        )
-        .await;
+        return reply(ctx, interaction, "Só os capitães desta partida têm link do draft.").await;
     };
     let Some(url) = &open.row.draft_join_url else {
-        return ephemeral(ctx, interaction, "Não há link de draft nesta partida.").await;
+        return reply(ctx, interaction, "Não há link de draft nesta partida.").await;
     };
-    ephemeral(
+    reply(
         ctx,
         interaction,
         format!(

@@ -83,6 +83,7 @@ impl Bot {
             http: reqwest::Client::new(),
             locks: Arc::new(Mutex::new(HashMap::new())),
             changes: Changes::new(),
+            redraws: Default::default(),
         };
         Ok(Self {
             client: build_client(config, data.clone()).await?,
