@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { api, type CameraConfig, type CameraSource, type OverlayLinks, type StreamCameras } from '../api';
 import { SLOTS, STREAM_NAMES } from '../camp';
+import { useLive } from '../live';
 import { CopyButton } from './common';
 import { Replays } from './Replays';
 import { OverlayLink } from './OverlayLink';
@@ -120,6 +121,42 @@ function pushLink(room: string, hash: string, source: CameraSource): string {
 
 const EMPTY_STREAM: StreamCameras = { label: '', left: null, right: null };
 
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Mine if I changed it since `base`, else theirs. */
+function pick<T>(base: T, mine: T, theirs: T): T {
+  return same(mine, base) ? theirs : mine;
+}
+
+/**
+ * The cameras another admin saved (`theirs`) with this page's own changes since it loaded `base`
+ * on top: room, password, the camera list as a whole, and each stream's name and each side. A pick
+ * of a camera no longer on the list goes; the same camera on both sides keeps this page's side.
+ */
+function rebase(base: CameraConfig, mine: CameraConfig, theirs: CameraConfig): CameraConfig {
+  const sources = pick(base.sources, mine.sources, theirs.sources);
+  const ids = new Set(sources.map((s) => vdoId(s.id)));
+  const listed = (id: string | null) => (id && ids.has(id) ? id : null);
+  const streams = theirs.streams.map((t, i) => {
+    const b = base.streams[i] ?? EMPTY_STREAM;
+    const m = mine.streams[i] ?? EMPTY_STREAM;
+    const left = listed(pick(b.left, m.left, (t ?? EMPTY_STREAM).left));
+    const right = listed(pick(b.right, m.right, (t ?? EMPTY_STREAM).right));
+    const clash = left !== null && left === right;
+    return {
+      label: pick(b.label, m.label, (t ?? EMPTY_STREAM).label),
+      left: clash && same(m.left, b.left) ? null : left,
+      right: clash && !same(m.left, b.left) ? null : right,
+    };
+  }) as [StreamCameras, StreamCameras];
+  return {
+    room: pick(base.room, mine.room, theirs.room),
+    password: pick(base.password, mine.password, theirs.password),
+    sources,
+    streams,
+  };
+}
+
 /** A stream's OBS source at 1920×1080, scaled to the card. */
 function Preview({ url }: { url: string }) {
   const box = useRef<HTMLDivElement>(null);
@@ -236,10 +273,22 @@ function StreamCard({
   );
 }
 
-/** The VDO.Ninja room, its cameras, and which ones each stream shows. */
+/**
+ * The VDO.Ninja room, its cameras, and which ones each stream shows. What another admin saves shows
+ * up here at once, under this page's own unsaved changes, and saving sends only those changes on
+ * top of the latest saved cameras.
+ */
 function Cameras({ guildId, links }: { guildId: string; links: OverlayLinks | null }) {
+  const { version } = useLive();
   const [config, setConfig] = useState<CameraConfig | null>(null);
+  /** The saved cameras this page's changes are on top of. */
   const [saved, setSaved] = useState('');
+  /** Another admin saved while this page had changes: say they were kept. */
+  const [merged, setMerged] = useState(false);
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
+  const configRef = useRef(config);
+  configRef.current = config;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -264,6 +313,30 @@ function Cameras({ guildId, links }: { guildId: string; links: OverlayLinks | nu
       cancelled = true;
     };
   }, [guildId]);
+
+  // Something changed on the server, maybe another admin's cameras: take them in.
+  useEffect(() => {
+    if (version === 0) return;
+    let cancelled = false;
+    api
+      .cameras(guildId)
+      .then((fresh) => {
+        if (cancelled || !savedRef.current) return;
+        const base: CameraConfig = JSON.parse(savedRef.current);
+        if (same(fresh, base)) return;
+        const mine = configRef.current;
+        if (mine && !same(mine, base)) setMerged(true);
+        setConfig(mine ? rebase(base, mine, fresh) : fresh);
+        setSaved(JSON.stringify(fresh));
+        setSavedNow(false);
+      })
+      .catch(() => {
+        // The next change, or saving, tries again.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [guildId, version]);
 
   const password = config?.password ?? '';
   useEffect(() => {
@@ -322,12 +395,15 @@ function Cameras({ guildId, links }: { guildId: string; links: OverlayLinks | nu
     e.preventDefault();
     setSaving(true);
     setError(null);
+    // The latest saved cameras first, so only this page's changes go over another admin's.
     api
-      .saveCameras(guildId, config)
+      .cameras(guildId)
+      .then((latest) => api.saveCameras(guildId, rebase(JSON.parse(saved), config, latest)))
       .then((fresh) => {
         setConfig(fresh);
         setSaved(JSON.stringify(fresh));
         setSavedNow(true);
+        setMerged(false);
       })
       .catch((err: Error) => setError(err.message))
       .finally(() => setSaving(false));
@@ -508,12 +584,26 @@ function Cameras({ guildId, links }: { guildId: string; links: OverlayLinks | nu
           {saving ? 'Salvando…' : 'Salvar câmeras'}
         </button>
         {changed && (
-          <button type="button" className="button button-ghost" disabled={saving} onClick={() => setConfig(JSON.parse(saved))}>
+          <button
+            type="button"
+            className="button button-ghost"
+            disabled={saving}
+            onClick={() => {
+              setConfig(JSON.parse(saved));
+              setMerged(false);
+            }}
+          >
             Descartar
           </button>
         )}
         <span className="muted small" role="status">
-          {savedNow ? 'Salvo. Os overlays atualizam em alguns segundos.' : changed ? 'Alterações ainda não salvas.' : ''}
+          {savedNow
+            ? 'Salvo. Os overlays atualizam em alguns segundos.'
+            : changed && merged
+              ? 'Outro admin salvou as câmeras: a página já mostra o que ele salvou, com as suas alterações por cima, ainda não salvas.'
+              : changed
+                ? 'Alterações ainda não salvas.'
+                : ''}
         </span>
       </div>
     </form>
