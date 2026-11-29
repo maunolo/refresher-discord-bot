@@ -1,8 +1,8 @@
 //! The public league site (`site/`). Its pages and assets are static files. Its data comes from
 //! the camp the site's server publishes: the ranking and the match history (each match's
 //! scoreboard from the Deadlock API, see `refresher_core::stats`), plus the four info cards staff
-//! write in the dashboard. It's served as JSON under `/api/` and as the three scripts the pages
-//! load (`info.js`, `jogadores.js` and `partida.js`).
+//! write in the dashboard. It's served as JSON under `/api/` and as the four scripts the pages
+//! load (`info.js`, `jogadores.js`, `partida.js` and `replays.js`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path as FsPath, PathBuf};
@@ -22,6 +22,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use refresher_core::clips::{self, Clip};
 use refresher_core::config::WebConfig;
 use refresher_core::db;
 use refresher_core::link::Profile;
@@ -392,6 +393,93 @@ impl SiteCache {
     }
 }
 
+/// A replay clip the site shows, under its day and match (`window.REPLAYS`, `/api/replays`).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Replay {
+    /// 1 is Saturday 28/11, 2 is Sunday 29/11.
+    pub dia: u32,
+    /// The match's number within its day.
+    pub partida: u32,
+    /// What the clip's name says after the number, e.g. `Kashi 1v3` in `2 - Kashi 1v3`.
+    pub nome: String,
+    /// Relative to the site's root; leads to the video.
+    pub url: String,
+    /// In milliseconds.
+    pub duracao: Option<i64>,
+}
+
+/// Noon of 29/11/2026 in Brasília: numbered clips uploaded from then on are day 2's.
+const DAY_2_STARTS: i64 = 1_795_964_400;
+/// How long a visitor's link to a replay works.
+const REPLAY_LINK_SECS: u64 = 12 * 60 * 60;
+
+/// The number `text` starts with and what comes after it.
+fn leading_number(text: &str) -> Option<(u32, &str)> {
+    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let number = text[..end].parse().ok()?;
+    Some((number, &text[end..]))
+}
+
+/// `text` without `word` at its start, in any case.
+fn without_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let start = text.get(..word.len())?;
+    start.eq_ignore_ascii_case(word).then(|| text[word.len()..].trim_start())
+}
+
+const SEPARATORS: [char; 7] = ['-', '–', '—', ':', '|', '.', '/'];
+
+/// The day, if it says one, the match and the name in a clip's title: `3`, `Replay 3`,
+/// `Partida 3 - Kashi 1v3`, `Dia 2 - 1`. The site shows only clips named like this, so the rest
+/// stay private.
+fn replay_title(title: &str) -> Option<(Option<u32>, u32, String)> {
+    let mut rest = title.trim();
+    let mut day = None;
+    if let Some(after) = without_word(rest, "dia") {
+        let (number, after) = leading_number(after)?;
+        if !(1..=2).contains(&number) {
+            return None;
+        }
+        day = Some(number);
+        rest = after.trim_start().trim_start_matches(SEPARATORS).trim_start();
+    }
+    for word in ["replay", "partida"] {
+        if let Some(after) = without_word(rest, word) {
+            rest = after;
+            break;
+        }
+    }
+    let (number, after) = leading_number(rest.trim_start_matches('#'))?;
+    let after = after.trim_start();
+    if number == 0 || number > 30 || !(after.is_empty() || after.starts_with(SEPARATORS)) {
+        return None;
+    }
+    Some((day, number, after.trim_start_matches(SEPARATORS).trim().to_string()))
+}
+
+fn site_replay(clip: &Clip) -> Option<Replay> {
+    let (day, partida, nome) = replay_title(&clip.title)?;
+    Some(Replay {
+        dia: day.unwrap_or(if clip.created_at < DAY_2_STARTS { 1 } else { 2 }),
+        partida,
+        // A title that's just the file's name.
+        nome: if nome == "mp4" || nome == "webm" { String::new() } else { nome },
+        url: format!("replays/{}", clip.id),
+        duracao: clip.duration_ms,
+    })
+}
+
+/// The site's replays, by day and match, each match's oldest first.
+async fn site_replays(state: &AppState) -> Result<Vec<Replay>> {
+    let (Some(guild_id), true) = (state.config.site_guild_id, state.config.r2.is_some()) else {
+        return Ok(Vec::new());
+    };
+    let mut clips = clips::list(&state.db, guild_id as i64).await?;
+    clips.reverse();
+    let mut replays: Vec<Replay> = clips.iter().filter_map(site_replay).collect();
+    replays.sort_by_key(|r| (r.dia, r.partida));
+    Ok(replays)
+}
+
 /// The site's data, built once for requests arriving together.
 async fn shared_site_data(state: &AppState) -> Result<Arc<SiteData>> {
     let mut slot = state.site_cache.0.lock().await;
@@ -627,6 +715,27 @@ async fn matches_api(State(state): State<AppState>) -> Result<Response, ApiError
     Ok(public_json(&shared_site_data(&state).await?.matches))
 }
 
+async fn replays_js(State(state): State<AppState>) -> Result<Response, ApiError> {
+    data_script("REPLAYS", &site_replays(&state).await?)
+}
+
+async fn replays_api(State(state): State<AppState>) -> Result<Response, ApiError> {
+    Ok(public_json(&site_replays(&state).await?))
+}
+
+/// Sends the browser to the replay's video, in the bucket. Only for clips the site shows.
+async fn replay_video(State(state): State<AppState>, Path(clip_id): Path<String>) -> Result<Response, ApiError> {
+    let (Some(guild_id), Some(r2)) = (state.config.site_guild_id, state.config.r2.as_ref()) else {
+        return Err(ApiError::NotFound);
+    };
+    let clip = clips::get(&state.db, guild_id as i64, &clip_id)
+        .await?
+        .filter(|clip| clip.ready && site_replay(clip).is_some())
+        .ok_or(ApiError::NotFound)?;
+    let link = r2.presign("GET", &clip.object_key, REPLAY_LINK_SECS);
+    Ok(([(CACHE_CONTROL, "no-store")], Redirect::temporary(&link)).into_response())
+}
+
 /// The footer's Staff link: the site is edited in the dashboard.
 async fn staff(State(state): State<AppState>) -> Redirect {
     Redirect::to(&format!("{}/#/site", state.config.public_url))
@@ -681,6 +790,9 @@ pub fn router(state: AppState) -> Router {
         .route("/info.js", get(info_js))
         .route("/jogadores.js", get(players_js))
         .route("/partida.js", get(matches_js))
+        .route("/replays.js", get(replays_js))
+        .route("/replays/{clip_id}", get(replay_video))
+        .route("/api/replays", get(replays_api))
         .route("/api/info", get(info_api))
         .route("/api/ranking", get(ranking_api))
         .route("/api/matches", get(matches_api))
@@ -776,6 +888,36 @@ mod tests {
         assert_eq!(new.img_url.as_deref(), Some("https://api/Brand New Hero.webp"));
         assert_eq!(itens["brand-new-item"].img_url.as_deref(), Some("https://api/Brand New Item.webp"));
         assert_eq!((itens["knockdown"].tipo.as_str(), itens["knockdown"].ativo), ("spirit", true));
+    }
+
+    #[test]
+    fn only_numbered_clips_are_replays_of_the_site() {
+        let t = |title| replay_title(title);
+        assert_eq!(t("1"), Some((None, 1, String::new())));
+        assert_eq!(t(" Replay 5 "), Some((None, 5, String::new())));
+        assert_eq!(t("PARTIDA 3 - Kashi 1v3"), Some((None, 3, "Kashi 1v3".to_string())));
+        assert_eq!(t("Dia 2 - Partida 1"), Some((Some(2), 1, String::new())));
+        assert_eq!(t("dia 1 4"), Some((Some(1), 4, String::new())));
+        for private in ["Kashi 1v3", "1v3 Kashi", "3 kills", "teste", "replay", "0", "31", "dia 2", "dia 3 - 1", ""] {
+            assert_eq!(t(private), None, "{private}");
+        }
+
+        let clip = |title: &str, created_at| Clip {
+            id: "abc".to_string(),
+            guild_id: 111,
+            title: title.to_string(),
+            object_key: "clips/111/abc.mp4".to_string(),
+            content_type: "video/mp4".to_string(),
+            size_bytes: 1,
+            duration_ms: Some(1000),
+            ready: true,
+            created_at,
+        };
+        let day = |title, created_at| site_replay(&clip(title, created_at)).unwrap().dia;
+        assert_eq!(day("1", DAY_2_STARTS - 1), 1);
+        assert_eq!(day("1", DAY_2_STARTS), 2);
+        assert_eq!(day("dia 1 - 1", DAY_2_STARTS), 1, "what the name says wins");
+        assert_eq!(site_replay(&clip("1.mp4", 0)).unwrap().nome, "");
     }
 
     #[test]

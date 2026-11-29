@@ -190,9 +190,10 @@ The league's public site ([refresherleague.com.br](https://refresherleague.com.b
 
 - **Ranking:** the camp's players by points, then MVPs, with their wins and matches, named as in Discord.
 - **Match history:** the camp's finished matches that have their Deadlock [scoreboard](#match-scoreboards), oldest first: heroes, K/D/A, souls, damage, objective damage, healing and final items. Players show their Discord name if their Steam account is linked, else their Steam name. The MVP is the admin's pick. Heroes and items the site has no icon for use the Deadlock API's.
+- **Replays:** the server's [replay clips](#replay-clips) named with their match's number: `3`, `Replay 3` or `Partida 3 - name` (the name is optional), with `Dia 1 - ` or `Dia 2 - ` before it to say the day; without it, clips uploaded before noon of 29/11 (Brasília) are day 1's. Clips with any other name aren't on the site. `/replays/{clip_id}` sends the browser to the video with a link signed for 12 hours.
 - **Info cards:** what admins typed on the Site tab for that camp.
 
-The pages load them as `info.js`, `jogadores.js` and `partida.js` (`window.INFO`, `window.JOGADORES`, `window.PARTIDAS`); the same data is JSON at `/api/info`, `/api/ranking` and `/api/matches`, open to any domain. Browsers re-check all of it on every visit, so changes show up on the next page load.
+The pages load them as `info.js`, `jogadores.js`, `partida.js` and `replays.js` (`window.INFO`, `window.JOGADORES`, `window.PARTIDAS`, `window.REPLAYS`); the same data is JSON at `/api/info`, `/api/ranking`, `/api/matches` and `/api/replays`, open to any domain. Browsers re-check all of it on every visit, so changes show up on the next page load.
 
 - It's always at `{WEB_PUBLIC_URL}/site/`, so it can be checked before its domain points here. Each domain in `SITE_HOSTS` shows it at its root and nothing of the admin page.
 - `SITE_GUILD_ID` is the server whose admins see the **Site** tab and pick the camp it shows.

@@ -23,7 +23,7 @@
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=20261118a">
   <link rel="preload" href="assets/fonts/VALVEOracle-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/VALVEOracle-Medium.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="style.css?v=20261128b">
+  <link rel="stylesheet" href="style.css?v=20261128d">
 </head>
 <body>
   <!-- Patronos fixos nas bordas da tela (metade de cada um aparece): Hidden King à esquerda e
@@ -350,6 +350,73 @@
     })();
   </script>
 
+  <!-- Replays: uma aba por dia e, dentro dela, um bloco por partida. Os vídeos vêm de replays.js,
+       gerado pelo bot com os clipes do painel que têm o número da partida no nome ("1", "Replay 2", "Dia 2 - 1") -->
+  <section id="replays" class="replays" aria-labelledby="replays-title">
+    <h2 id="replays-title" class="section-title" data-i18n="replays.title">Replays</h2>
+    <div class="live-tabs" role="tablist" aria-labelledby="replays-title">
+      <button type="button" role="tab" id="replays-tab-1" aria-controls="replays-panel-1" aria-selected="true"><span><span data-i18n="hist.day1">Dia 1</span> · 28/11</span></button>
+      <button type="button" role="tab" id="replays-tab-2" aria-controls="replays-panel-2" aria-selected="false" tabindex="-1"><span><span data-i18n="hist.day2">Dia 2</span> · 29/11</span></button>
+    </div>
+    <div id="replays-panel-1" role="tabpanel" aria-labelledby="replays-tab-1"></div>
+    <div id="replays-panel-2" role="tabpanel" aria-labelledby="replays-tab-2" hidden></div>
+  </section>
+  <script src="replays.js?v=20261128a"></script>
+  <script>
+    (() => {
+      const section = document.getElementById("replays");
+      const tabs = [...section.querySelectorAll('[role="tab"]')];
+      const panels = [1, 2].map((d) => document.getElementById("replays-panel-" + d));
+      const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+      const t = (tag, key, text, cls) => { const e = el(tag, cls, text); e.dataset.i18n = key; return e; };
+
+      panels.forEach((panel, i) => {
+        const list = (window.REPLAYS || []).filter((r) => r.dia === i + 1);
+        if (!list.length) { panel.appendChild(t("p", "replays.empty", "Replays em breve", "replays-empty")); return; }
+        const grid = el("div", "replays-grid");
+        [...new Set(list.map((r) => r.partida))].sort((a, b) => a - b).forEach((n) => {
+          const card = el("article", "replay-match");
+          const h3 = el("h3", "match-label");
+          h3.append(t("span", "match.label", "Partida"), " " + n);
+          card.appendChild(h3);
+          list.filter((r) => r.partida === n).forEach((r) => {
+            const fig = el("figure", "replay");
+            const video = el("video");
+            video.controls = true; video.playsInline = true; video.preload = "none";
+            video.dataset.src = r.url + "#t=0.1";   // mostra o primeiro quadro como capa
+            fig.appendChild(video);
+            if (r.nome) fig.appendChild(el("figcaption", null, r.nome));
+            card.appendChild(fig);
+          });
+          grid.appendChild(card);
+        });
+        panel.appendChild(grid);
+      });
+
+      // O vídeo só começa a carregar quando chega perto da tela; tocar um pausa os outros
+      const videos = [...section.querySelectorAll("video")];
+      const load = (v) => { if (!v.src) { v.preload = "metadata"; v.src = v.dataset.src; } };
+      if ("IntersectionObserver" in window) {
+        const seen = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { load(e.target); seen.unobserve(e.target); } }), { rootMargin: "300px" });
+        videos.forEach((v) => seen.observe(v));
+      } else videos.forEach(load);
+      videos.forEach((v) => v.addEventListener("play", () => videos.forEach((o) => { if (o !== v) o.pause(); })));
+
+      const select = (i) => {
+        tabs.forEach((b, j) => { b.setAttribute("aria-selected", String(i === j)); b.tabIndex = i === j ? 0 : -1; });
+        panels.forEach((p, j) => { p.hidden = i !== j; });
+        videos.forEach((v) => v.pause());
+      };
+      tabs.forEach((b, i) => {
+        b.addEventListener("click", () => select(i));
+        b.addEventListener("keydown", (e) => {
+          if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+          e.preventDefault(); select(1 - i); tabs[1 - i].focus();
+        });
+      });
+    })();
+  </script>
+
   <!-- Formato e premiação: texto fixo, editado direto aqui (traduções rules.* em i18n.js). -->
   <section id="formato" class="rules" aria-labelledby="rules-title">
     <h2 id="rules-title" class="section-title" data-i18n="rules.title">Formato e premiação</h2>
@@ -386,7 +453,7 @@
           <div>
             <h4 data-i18n="info.prize">Premiação</h4>
             <ul>
-              <li data-i18n="rules.prizeText">A premiação total, por enquanto fixada em R$ 1.500,00, será dividida entre os 6 jogadores mais bem classificados ao fim do campeonato.</li>
+              <li data-i18n="rules.prizeText">A premiação total, por enquanto fixada em R$ 3.000,00, será dividida entre os 6 jogadores mais bem classificados ao fim do campeonato.</li>
             </ul>
           </div>
         </div>
@@ -394,12 +461,13 @@
     </div>
   </section>
 
-  <!-- Patrocinador: banner logo abaixo de formato e premiação -->
+  <!-- Patrocinadores: logo abaixo de formato e premiação -->
   <section id="patrocinador" class="sponsor" aria-labelledby="sponsor-title">
-    <h2 id="sponsor-title" class="section-title" data-i18n="sponsor.title">Patrocinador</h2>
+    <h2 id="sponsor-title" class="section-title" data-i18n="sponsor.title">Patrocinadores</h2>
     <a class="sponsor-card" href="https://x.com/NTMRgg" target="_blank" rel="noopener" aria-label="NTMR no X (abre em nova aba)">
       <img src="assets/sponsors/ntmr.webp?v=20261128a" alt="NTMR" width="1500" height="500" loading="lazy">
     </a>
+    <div class="sponsor-card sponsor-name">2vajp</div>
   </section>
 
   <footer class="footer">
@@ -413,8 +481,8 @@
     </section>
     <p class="small" data-i18n="footer.small">Evento independente, sem vínculo com a Valve.</p>
   </footer>
-  <script src="colaboradores.js?v=20261126a"></script>
+  <script src="colaboradores.js?v=20261128d"></script>
 
-  <script src="i18n.js?v=20261128a"></script>
+  <script src="i18n.js?v=20261128d"></script>
 </body>
 </html>
