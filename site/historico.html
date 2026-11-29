@@ -61,11 +61,10 @@
   <script src="colaboradores.js?v=20261128d"></script>
 
   <script src="partida.js?v=20261117v"></script>
-  <script src="partidas-render.js?v=20261121b"></script>
+  <script src="partidas-render.js?v=20261129c"></script>
   <script>
     (() => {
-      // Etapas do campeonato (Dia 1, Dia 2 e Final) ficam em partidas-render.js
-      const ETAPAS = window.ETAPAS;
+      // Etapas do campeonato (um dia por data com partida, e a Final) ficam em partidas-render.js
       const D = window.PARTIDAS || { partidas: [] };
       const root = document.getElementById("history-grid");
       const buttons = [];
@@ -76,19 +75,25 @@
       const t = (tag, key, text, cls) => { const e = el(tag, cls, text); e.dataset.i18n = key; return e; };
       let lastButton = null;
 
-      for (const [key, label, first, last] of ETAPAS) {
-        const sec = el("section", "history-day" + (key === "hist.final" ? " is-final" : ""));
-        sec.appendChild(t("h2", key, label, "history-day-title"));
+      for (const { key, titulo } of window.etapas()) {
+        const sec = el("section", "history-day" + (key === "final" ? " is-final" : ""));
+        const title = el("h2", "history-day-title");
+        title.append(...titulo());
+        sec.appendChild(title);
         const grid = el("div", "history-grid");
         sec.appendChild(grid);
         root.appendChild(sec);
-      for (let n = first; n <= last; n++) {
-        const P = D.partidas[n - 1];
+        // As partidas jogadas na etapa, com o número de cada uma no histórico todo
+        const played = D.partidas.map((P, i) => [P, i + 1]).filter(([P]) => window.etapaDe(P) === key);
+        // As três finais aparecem antes de jogadas; um dia sem partida (só antes da primeira), com uma
+        const min = key === "final" ? 3 : 1;
+      for (let k = 0; k < Math.max(min, played.length); k++) {
+        const [P, n] = played[k] || [null, null];
         const b = el("button", "history-card" + (P ? "" : " is-soon"));
         b.type = "button";
-        // A contagem recomeça em cada etapa (Partida 1 a 9 em cada dia; Final 1 a 3)
+        // A contagem recomeça em cada etapa (Partida 1, 2... em cada dia; Final 1 a 3)
         const name = el("span", "history-name");
-        name.append(...window.nomePartida(n));
+        name.append(...window.nomeNaEtapa(key, k + 1));
         b.appendChild(name);
         if (P) {
           const w = P.times[P.vencedor];
@@ -104,7 +109,7 @@
           b.append(t("span", "hist.soon", "Em breve", "history-result"));
         }
         grid.appendChild(b);
-        buttons[n] = b;
+        if (P) buttons[n] = b;
       }
       }
 

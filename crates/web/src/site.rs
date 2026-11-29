@@ -98,6 +98,12 @@ pub struct SiteMatch {
     pub id: u64,
     /// When it started, in Unix seconds.
     pub inicio: i64,
+    /// The day it was played: 1 is the first date (in Brasília) with a match, 2 the next one with
+    /// a match, and so on.
+    pub dia: u32,
+    /// One of the camp's finals.
+    #[serde(rename = "final")]
+    pub is_final: bool,
     /// How long it lasted, in seconds.
     pub duracao: i64,
     /// The winning team's index in `times`.
@@ -235,6 +241,7 @@ fn has_icon(site_dir: &str, folder: &str, name: &str) -> bool {
 /// A Deadlock scoreboard in the site's shape, with Discord names for linked accounts.
 fn site_match(
     board: &Scoreboard,
+    is_final: bool,
     mvp: Option<String>,
     name_of: &dyn Fn(&ScoreboardPlayer) -> String,
     site_dir: &str,
@@ -294,6 +301,9 @@ fn site_match(
         mvp,
         id: board.deadlock_match_id,
         inicio: board.start_time,
+        // Numbered with the camp's other matches, by `number_days`.
+        dia: 1,
+        is_final,
         duracao: board.duration_s,
         vencedor: board.winning_team,
         times,
@@ -372,11 +382,32 @@ async fn site_data(state: &AppState) -> Result<SiteData> {
     for m in &finished {
         if let Some(board) = boards.get(&m.row.id) {
             let mvp = m.row.mvp_user_id.and_then(discord_name);
-            let site = site_match(board, mvp, &name_of, &state.config.site_dir, &mut matches.itens);
+            let site = site_match(board, m.row.is_final, mvp, &name_of, &state.config.site_dir, &mut matches.itens);
             matches.partidas.push(site);
         }
     }
+    number_days(&mut matches.partidas);
     Ok(SiteData { info, ranking, matches })
+}
+
+/// Brasília's offset from UTC, all year: Brazil has had no daylight saving time since 2019.
+const BRASILIA_UTC_OFFSET_SECS: i64 = -3 * 60 * 60;
+
+/// The calendar date, in Brasília, of a Unix time: days since 1/1/1970.
+fn brasilia_date(unix: i64) -> i64 {
+    (unix + BRASILIA_UTC_OFFSET_SECS).div_euclid(24 * 60 * 60)
+}
+
+/// Each match's day, by the date it started in Brasília: the first date with a match is day 1,
+/// the next date with one is day 2, however many days apart.
+fn number_days(matches: &mut [SiteMatch]) {
+    let mut dates: Vec<i64> = matches.iter().map(|m| brasilia_date(m.inicio)).collect();
+    dates.sort_unstable();
+    dates.dedup();
+    for m in matches {
+        let date = brasilia_date(m.inicio);
+        m.dia = dates.partition_point(|d| *d < date) as u32 + 1;
+    }
 }
 
 /// The site's data, shared for a few seconds: one page load asks for it five times at once, and
@@ -870,8 +901,9 @@ mod tests {
         let site_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site");
         let mut itens = BTreeMap::new();
         let name_of = |p: &ScoreboardPlayer| if p.account_id == 1 { "kaze".to_string() } else { p.steam_name.clone().unwrap() };
-        let m = site_match(&board(), Some("kaze".to_string()), &name_of, site_dir, &mut itens);
+        let m = site_match(&board(), false, Some("kaze".to_string()), &name_of, site_dir, &mut itens);
         assert_eq!((m.id, m.vencedor, m.duracao), (139086680, 1, 2026));
+        assert!(!m.is_final);
         assert_eq!(m.mvp.as_deref(), Some("kaze"));
         assert_eq!((m.times[0].nome.as_str(), m.times[0].classe.as_str()), ("Hidden King", "king"));
         assert_eq!(m.times[1].classe, "arch");
@@ -886,6 +918,21 @@ mod tests {
         assert_eq!(new.img_url.as_deref(), Some("https://api/Brand New Hero.webp"));
         assert_eq!(itens["brand-new-item"].img_url.as_deref(), Some("https://api/Brand New Item.webp"));
         assert_eq!((itens["knockdown"].tipo.as_str(), itens["knockdown"].ativo), ("spirit", true));
+        assert!(site_match(&board(), true, None, &name_of, site_dir, &mut itens).is_final);
+    }
+
+    #[test]
+    fn matches_are_numbered_by_the_brasilia_date_they_started() {
+        let site_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site");
+        let name_of = |p: &ScoreboardPlayer| p.account_id.to_string();
+        let at = |start_time| site_match(&Scoreboard { start_time, ..board() }, false, None, &name_of, site_dir, &mut BTreeMap::new());
+        // 28/11/2026 13:54 and 23:59 in Brasília; 29/11 00:00 (03:00 UTC) and 14:42; 02/12 15:00.
+        let starts = [1_795_884_840, 1_795_921_140, 1_795_921_200, 1_795_974_120, 1_796_234_400];
+        let mut matches: Vec<SiteMatch> = starts.iter().map(|s| at(*s)).collect();
+        number_days(&mut matches);
+        let days: Vec<u32> = matches.iter().map(|m| m.dia).collect();
+        assert_eq!(days, [1, 1, 2, 2, 3], "midnight in Brasília starts a day; days without matches are skipped");
+        number_days(&mut []);
     }
 
     #[test]
