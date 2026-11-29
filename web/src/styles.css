@@ -519,6 +519,15 @@ input {
   flex: 0 1 200px;
 }
 
+/* The member picker's name search takes the row; the role filter sits beside it. */
+.member-filters input[type='search'] {
+  max-width: none;
+}
+
+.member-filters select {
+  flex-basis: 240px;
+}
+
 .captain {
   display: inline-flex;
   color: var(--gold);

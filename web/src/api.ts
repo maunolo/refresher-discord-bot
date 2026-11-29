@@ -76,6 +76,14 @@ export interface MemberResult {
   id: string;
   name: string;
   avatar_url: string;
+  /** Discord role IDs. */
+  roles: string[];
+}
+
+/** The server's members except bots, and its Discord roles, highest first. */
+export interface ServerMembers {
+  members: MemberResult[];
+  roles: Channel[];
 }
 
 /** A player's category: S rank, or SS rank above it (the team captains). */
@@ -458,7 +466,7 @@ export const api = {
     send<Settings>('PUT', `/api/guilds/${guildId}/settings`, form),
   channels: (guildId: string) => request<Channel[]>(`/api/guilds/${guildId}/channels`),
   /** Every server member except bots. */
-  members: (guildId: string) => request<MemberResult[]>(`/api/guilds/${guildId}/members`),
+  members: (guildId: string) => request<ServerMembers>(`/api/guilds/${guildId}/members`),
   /** Resolves with the camp once the bot has also updated Discord. */
   act: (campId: string, action: CampAction) => post<Camp>(`/api/camps/${campId}/actions`, action),
   /** `presetId` fills the roster from one of the server's selections. */

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
-import { api, type MemberResult } from '../api';
+import { api, type Channel, type MemberResult } from '../api';
+import { remember, remembered } from '../usePolling';
 
 export function Avatar({ url, name }: { url?: string; name: string }) {
   if (url) return <img className="avatar" src={url} alt="" width={28} height={28} />;
@@ -21,29 +22,56 @@ const SHOWN = 50;
 
 type ServerMember = MemberResult & { folded: string };
 
-/** The server's members, sorted by name, loaded once per server. */
-export function useMembers(guildId: string): { members: ServerMember[] | null; error: string | null } {
+/** The server's members, sorted by name, and its Discord roles, loaded once per server. */
+export function useMembers(guildId: string): {
+  members: ServerMember[] | null;
+  roles: Channel[];
+  error: string | null;
+} {
   const [members, setMembers] = useState<ServerMember[] | null>(null);
+  const [roles, setRoles] = useState<Channel[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     setMembers(null);
+    setRoles([]);
     setError(null);
     api
       .members(guildId)
-      .then((list) => {
+      .then((found) => {
         if (cancelled) return;
-        const sorted = list
+        const sorted = found.members
           .map((m) => ({ ...m, folded: folded(m.name) }))
           .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
         setMembers(sorted);
+        setRoles(found.roles);
       })
       .catch((e: Error) => !cancelled && setError(e.message));
     return () => {
       cancelled = true;
     };
   }, [guildId]);
-  return { members, error };
+  return { members, roles, error };
+}
+
+/** No role filter: every member. */
+const ANY_ROLE = 'all';
+
+/**
+ * The role the list is filtered by: the last one picked on this server, else a role named like
+ * "player" or "jogador", else every member.
+ */
+function useRoleFilter(guildId: string, roles: Channel[]): [string, (role: string) => void] {
+  const key = `member-role.${guildId}`;
+  const [picked, setPicked] = useState<string | null>(() => remembered(key));
+  useEffect(() => setPicked(remembered(key)), [key]);
+  const pick = (role: string) => {
+    setPicked(role);
+    remember(key, role);
+  };
+  if (picked === ANY_ROLE || (picked && roles.some((r) => r.id === picked))) return [picked, pick];
+  const player = roles.find((r) => /player|jogador/.test(folded(r.name)));
+  return [player?.id ?? ANY_ROLE, pick];
 }
 
 /** Finds server members by name to add them to a list: a camp's roster or a selection. */
@@ -68,32 +96,56 @@ export function MemberPicker({
   onAdd: (member: MemberResult) => void;
 }) {
   const [query, setQuery] = useState('');
-  const { members, error } = useMembers(guildId);
+  const { members, roles, error } = useMembers(guildId);
+  const [role, setRole] = useRoleFilter(guildId, roles);
   const q = folded(query.trim());
   const available = members?.filter((m) => !taken.has(m.id)) ?? [];
-  const matching = q ? available.filter((m) => m.folded.includes(q)) : available;
+  const withRole = role === ANY_ROLE ? available : available.filter((m) => m.roles.includes(role));
+  const matching = q ? withRole.filter((m) => m.folded.includes(q)) : withRole;
+  const roleName = roles.find((r) => r.id === role)?.name;
   const id = `member-search-${label.length}`;
 
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <input
-        id={id}
-        type="search"
-        className="input"
-        placeholder="Filtrar por nome"
-        autoComplete="off"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
+      <div className="filters member-filters">
+        <input
+          id={id}
+          type="search"
+          className="input"
+          placeholder="Filtrar por nome"
+          autoComplete="off"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {roles.length > 0 && (
+          <select
+            className="input"
+            aria-label="Cargo no Discord"
+            value={role}
+            onChange={(e) => setRole(e.target.value)}
+          >
+            <option value={ANY_ROLE}>Todos os membros</option>
+            {roles.map((r) => (
+              <option key={r.id} value={r.id}>
+                Só com o cargo @{r.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
       {error ? (
         <p className="error small">{error}</p>
       ) : members === null ? (
         <p className="muted small">Carregando membros do servidor…</p>
       ) : available.length === 0 ? (
         <p className="muted small">Todos os membros do servidor já estão na lista.</p>
+      ) : withRole.length === 0 ? (
+        <p className="muted small">Ninguém com o cargo @{roleName} fora da lista.</p>
       ) : matching.length === 0 ? (
-        <p className="muted small">Ninguém fora da lista com esse nome.</p>
+        <p className="muted small">
+          {roleName ? `Ninguém com o cargo @${roleName} e esse nome fora da lista.` : 'Ninguém fora da lista com esse nome.'}
+        </p>
       ) : (
         <>
           <ul className="search-results" aria-label="Membros do servidor fora da lista">

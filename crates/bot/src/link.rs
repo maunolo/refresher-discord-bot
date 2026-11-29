@@ -3,7 +3,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
-use refresher_core::link::{BotLink, BoxFuture, CampAction, Changes, Channel, Profile};
+use refresher_core::link::{BotLink, BoxFuture, CampAction, Changes, Channel, GuildRole, Profile, ServerMember};
 use refresher_core::queue::CampSize;
 use serenity::all::{ChannelType, GuildId, Member, UserId};
 use serenity::http::StatusCode;
@@ -173,7 +173,7 @@ impl BotLink for SerenityLink {
         channels_of(&self.discord, guild_id, ChannelType::Voice)
     }
 
-    fn members(&self, guild_id: u64) -> BoxFuture<'_, anyhow::Result<Vec<(u64, Profile)>>> {
+    fn members(&self, guild_id: u64) -> BoxFuture<'_, anyhow::Result<Vec<ServerMember>>> {
         Box::pin(async move {
             let mut found = Vec::new();
             let mut after = None;
@@ -195,13 +195,32 @@ impl BotLink for SerenityLink {
                 for m in page.iter().filter(|m| !m.user.bot) {
                     let profile = member_profile(m);
                     self.remember(guild_id, m.user.id.get(), &profile);
-                    found.push((m.user.id.get(), profile));
+                    found.push(ServerMember {
+                        id: m.user.id.get(),
+                        profile,
+                        roles: m.roles.iter().map(|r| r.get()).collect(),
+                    });
                 }
                 if page.len() < MEMBER_PAGE as usize {
                     return Ok(found);
                 }
             }
         })
+    }
+
+    fn roles(&self, guild_id: u64) -> Vec<GuildRole> {
+        let Some(guild) = self.discord.cache.guild(GuildId::new(guild_id)) else {
+            return Vec::new();
+        };
+        let mut roles: Vec<_> = guild
+            .roles
+            .values()
+            // @everyone shares the server's ID; managed roles belong to bots and integrations.
+            .filter(|r| r.id.get() != guild_id && !r.managed)
+            .map(|r| (std::cmp::Reverse(r.position), r.id.get(), r.name.clone()))
+            .collect();
+        roles.sort();
+        roles.into_iter().map(|(_, id, name)| GuildRole { id, name }).collect()
     }
 
     fn queue_voice_members(&self, guild_id: u64) -> BoxFuture<'_, Vec<u64>> {

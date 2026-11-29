@@ -52,6 +52,22 @@ pub struct Profile {
     pub avatar_url: String,
 }
 
+/// A server member, for adding players.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerMember {
+    pub id: u64,
+    pub profile: Profile,
+    /// The member's Discord roles, by ID.
+    pub roles: Vec<u64>,
+}
+
+/// A Discord role of a server, by ID and name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuildRole {
+    pub id: u64,
+    pub name: String,
+}
+
 /// An admin action on a camp, from the admin page. The bot makes the change and updates Discord.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CampAction {
@@ -141,7 +157,10 @@ pub trait BotLink: Send + Sync {
     fn voice_channels(&self, guild_id: u64) -> Vec<Channel>;
 
     /// Every member of a server except bots. Errors are for the admin.
-    fn members(&self, guild_id: u64) -> BoxFuture<'_, anyhow::Result<Vec<(u64, Profile)>>>;
+    fn members(&self, guild_id: u64) -> BoxFuture<'_, anyhow::Result<Vec<ServerMember>>>;
+
+    /// A server's roles members can be given, highest first: no @everyone, no bot roles.
+    fn roles(&self, guild_id: u64) -> Vec<GuildRole>;
 
     /// Users in the server's Queue voice channel right now.
     fn queue_voice_members(&self, guild_id: u64) -> BoxFuture<'_, Vec<u64>>;

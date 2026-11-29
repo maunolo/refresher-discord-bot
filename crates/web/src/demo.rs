@@ -12,7 +12,7 @@ use axum_extra::extract::cookie::CookieJar;
 use refresher_core::config::WebConfig;
 use refresher_core::db::{self, RefreshOutcome};
 use refresher_core::draft::CreatedDraft;
-use refresher_core::link::{BotLink, BoxFuture, CampAction, Changes, Channel, Profile};
+use refresher_core::link::{BotLink, BoxFuture, CampAction, Changes, Channel, GuildRole, Profile, ServerMember};
 use refresher_core::queue::{CampSize, Role};
 use refresher_core::settings::GuildSettings;
 use sqlx::sqlite::SqlitePoolOptions;
@@ -23,6 +23,8 @@ use crate::{auth, router, AppState};
 
 const GUILD: u64 = 1;
 const FIRST_USER: u64 = 1001;
+const DEMO_STAFF: u64 = 901;
+const DEMO_PLAYER: u64 = 902;
 /// The first 30 start on the seeded camp's roster; the rest are members to add.
 const NAMES: [&str; 40] = [
     "kaze", "mibr_ana", "duda.fps", "dani", "bento", "tchelo", "zeca", "lulu", "nando", "gui_k",
@@ -169,13 +171,30 @@ impl BotLink for DemoLink {
             .collect()
     }
 
-    fn members(&self, _guild_id: u64) -> BoxFuture<'_, Result<Vec<(u64, Profile)>>> {
+    fn members(&self, _guild_id: u64) -> BoxFuture<'_, Result<Vec<ServerMember>>> {
         Box::pin(async move {
             Ok((0..NAMES.len() as u64)
                 .map(|i| FIRST_USER + i)
-                .filter_map(|id| demo_profile(id).map(|p| (id, p)))
+                .filter_map(|id| {
+                    // All but the last four are players; the first two are staff too.
+                    let mut roles = Vec::new();
+                    if id < FIRST_USER + 2 {
+                        roles.push(DEMO_STAFF);
+                    }
+                    if id < FIRST_USER + NAMES.len() as u64 - 4 {
+                        roles.push(DEMO_PLAYER);
+                    }
+                    demo_profile(id).map(|profile| ServerMember { id, profile, roles })
+                })
                 .collect())
         })
+    }
+
+    fn roles(&self, _guild_id: u64) -> Vec<GuildRole> {
+        vec![
+            GuildRole { id: DEMO_STAFF, name: "Staff".to_string() },
+            GuildRole { id: DEMO_PLAYER, name: "Player".to_string() },
+        ]
     }
 
     fn queue_voice_members(&self, _guild_id: u64) -> BoxFuture<'_, Vec<u64>> {

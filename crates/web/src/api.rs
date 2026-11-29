@@ -126,10 +126,19 @@ pub struct ChannelDto {
 }
 
 #[derive(Serialize)]
+pub struct ServerMembersDto {
+    members: Vec<ServerMemberDto>,
+    /// The server's roles, highest first, to filter the members by.
+    roles: Vec<ChannelDto>,
+}
+
+#[derive(Serialize)]
 pub struct ServerMemberDto {
     id: String,
     name: String,
     avatar_url: String,
+    /// Role IDs.
+    roles: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -989,28 +998,39 @@ pub async fn guild_channels(
     ))
 }
 
-/// Every server member except bots, for adding players. The page filters them by name.
+/// Every server member except bots, for adding players, and the server's roles. The page filters
+/// them by name and role.
 pub async fn guild_members(
     State(state): State<AppState>,
     Admin(session): Admin,
     Path(guild_id): Path<u64>,
-) -> Result<Json<Vec<ServerMemberDto>>, ApiError> {
+) -> Result<Json<ServerMembersDto>, ApiError> {
     managed_guild(&state, &session, guild_id)?;
     let members = state
         .link
         .members(guild_id)
         .await
         .map_err(|err| ApiError::Conflict(err.to_string()))?;
-    Ok(Json(
-        members
+    Ok(Json(ServerMembersDto {
+        members: members
             .into_iter()
-            .map(|(id, p)| ServerMemberDto {
-                id: id.to_string(),
-                name: p.name,
-                avatar_url: p.avatar_url,
+            .map(|m| ServerMemberDto {
+                id: m.id.to_string(),
+                name: m.profile.name,
+                avatar_url: m.profile.avatar_url,
+                roles: m.roles.iter().map(u64::to_string).collect(),
             })
             .collect(),
-    ))
+        roles: state
+            .link
+            .roles(guild_id)
+            .into_iter()
+            .map(|r| ChannelDto {
+                id: r.id.to_string(),
+                name: r.name,
+            })
+            .collect(),
+    }))
 }
 
 #[derive(Deserialize)]

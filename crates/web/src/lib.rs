@@ -193,7 +193,7 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use futures_util::StreamExt;
     use refresher_core::db::MatchPoints;
-    use refresher_core::link::{BoxFuture, CampAction, Changes, Channel, Profile};
+    use refresher_core::link::{BoxFuture, CampAction, Changes, Channel, GuildRole, Profile, ServerMember};
     use refresher_core::queue::{CampSize, Role};
     use sqlx::sqlite::SqlitePoolOptions;
     use tower::ServiceExt;
@@ -257,13 +257,25 @@ mod tests {
             }]
         }
 
-        fn members(&self, _guild_id: u64) -> BoxFuture<'_, anyhow::Result<Vec<(u64, Profile)>>> {
+        fn members(&self, _guild_id: u64) -> BoxFuture<'_, anyhow::Result<Vec<ServerMember>>> {
             Box::pin(async move {
-                let mut found: Vec<(u64, Profile)> =
-                    self.names.iter().map(|(id, name)| (*id, profile(name))).collect();
-                found.sort_by_key(|(id, _)| *id);
+                let mut found: Vec<ServerMember> = self
+                    .names
+                    .iter()
+                    .map(|(id, name)| ServerMember {
+                        id: *id,
+                        profile: profile(name),
+                        // Even IDs are players.
+                        roles: if id % 2 == 0 { vec![70] } else { Vec::new() },
+                    })
+                    .collect();
+                found.sort_by_key(|m| m.id);
                 Ok(found)
             })
+        }
+
+        fn roles(&self, _guild_id: u64) -> Vec<GuildRole> {
+            vec![GuildRole { id: 70, name: "Player".to_string() }]
         }
 
         fn queue_voice_members(&self, _guild_id: u64) -> BoxFuture<'_, Vec<u64>> {
@@ -1165,9 +1177,13 @@ data: 111
 
         let (status, body) = get(&state, "/api/guilds/111/members", Some(&token)).await;
         assert_eq!(status, StatusCode::OK);
-        let names: Vec<&str> = body.as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+        let names: Vec<&str> = body["members"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["kaze", "kami", "zeca"]);
-        assert_eq!(body[0]["id"], "5");
+        assert_eq!(body["members"][0]["id"], "5");
+        // Each member's roles, and the server's, so the page can show only players.
+        let roles: Vec<&serde_json::Value> = body["members"].as_array().unwrap().iter().map(|m| &m["roles"]).collect();
+        assert_eq!(roles, [&serde_json::json!([]), &serde_json::json!(["70"]), &serde_json::json!([])]);
+        assert_eq!(body["roles"], serde_json::json!([{"id": "70", "name": "Player"}]));
 
         assert_eq!(get(&state, "/api/guilds/222/channels", Some(&token)).await.0, StatusCode::NOT_FOUND);
         assert_eq!(get(&state, "/api/guilds/222/members", Some(&token)).await.0, StatusCode::NOT_FOUND);
