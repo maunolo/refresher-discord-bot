@@ -22,7 +22,7 @@ export interface OverlayTeam {
   players: OverlayPlayer[];
 }
 
-/** A match's refresh vote, from its creation until the draft starts. */
+/** A match's refresh vote: open, or how it ended, until a newer match takes its slot. */
 export interface OverlayVote {
   match_id: string;
   slot: number;
@@ -114,7 +114,7 @@ function useOverlayData<T>(token: string, endpoint: string): T | null {
   return data;
 }
 
-/** The camp's refresh votes, from each match's creation until its draft starts. */
+/** The camp's refresh votes: each slot's newest match, open or finished. */
 export function useVotes(token: string): OverlayVote[] | null {
   return useOverlayData<{ votes: OverlayVote[] }>(token, 'votes')?.votes ?? null;
 }

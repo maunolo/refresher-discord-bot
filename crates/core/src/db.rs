@@ -647,6 +647,54 @@ pub async fn list_matches(pool: &SqlitePool, camp_id: &str) -> Result<Vec<MatchD
     Ok(matches)
 }
 
+/// Each slot's newest finished match, with its players and refresh votes, by slot.
+pub async fn last_finished_by_slot(pool: &SqlitePool, camp_id: &str) -> Result<Vec<OpenMatch>> {
+    let rows: Vec<MatchRow> = sqlx::query_as(&format!(
+        "SELECT {MATCH_COLUMNS} FROM camp_matches m
+         WHERE m.camp_id = ? AND m.status = 'completed' AND m.completed_at IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM camp_matches n
+             WHERE n.camp_id = m.camp_id AND n.slot = m.slot AND n.status = 'completed'
+               AND (n.completed_at > m.completed_at OR (n.completed_at = m.completed_at AND n.rowid > m.rowid))
+           )
+         ORDER BY m.slot"
+    ))
+    .bind(camp_id)
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let players = sqlx::query_as::<_, (i64, String, Option<i64>, i64)>(
+            "SELECT user_id, side, points_after, is_captain FROM camp_match_players WHERE match_id = ?",
+        )
+        .bind(&row.id)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|p| MatchPlayerRow {
+            user_id: p.0,
+            side: p.1,
+            points_after: p.2,
+            is_captain: p.3 != 0,
+        })
+        .collect();
+        let votes = sqlx::query_as::<_, (i64, String)>(
+            "SELECT user_id, choice FROM camp_refresh_votes WHERE match_id = ?",
+        )
+        .bind(&row.id)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|(user_id, choice)| RefreshVote {
+            user_id,
+            refresh: choice != "keep",
+        })
+        .collect();
+        out.push(OpenMatch { row, players, votes });
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlayerStats {
     /// Finished matches only.

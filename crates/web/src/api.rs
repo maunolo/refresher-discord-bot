@@ -683,7 +683,7 @@ pub struct OverlayVotesDto {
     votes: Vec<OverlayVoteDto>,
 }
 
-/// A match's refresh vote, from its creation until the draft starts.
+/// A match's refresh vote: open, or how it ended, until a newer match takes its slot.
 #[derive(Serialize)]
 struct OverlayVoteDto {
     match_id: String,
@@ -727,7 +727,7 @@ struct OverlayPlayerDto {
 
 fn overlay_vote_dto(camp: &CampState, open: &db::OpenMatch, profiles: &HashMap<u64, Profile>) -> OverlayVoteDto {
     let row = &open.row;
-    let state = if !row.refresh_used {
+    let state = if !row.refresh_used && row.status == "voting" && !row.draft_started() {
         "open"
     } else if row.refreshed_by_admin || (open.votes.is_empty() && !row.vote_closed_by_admin) {
         // A refresh clears the votes; teams kept by the vote keep them.
@@ -791,8 +791,9 @@ fn overlay_vote_dto(camp: &CampState, open: &db::OpenMatch, profiles: &HashMap<u
     }
 }
 
-/// The refresh votes of the server's camp, for the vote overlay. Public: the link's secret is
-/// the only key. Matches drop out once their draft starts.
+/// The refresh votes of the server's camp, for the vote overlay: each slot's newest match, open
+/// or finished, so a vote stays up until the next match in its slot. Public: the link's secret is
+/// the only key.
 pub async fn overlay_votes(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -801,11 +802,14 @@ pub async fn overlay_votes(
     let Some(camp) = db::load_active_for_guild(&state.db, guild_id as i64).await? else {
         return Ok(Json(OverlayVotesDto { votes: Vec::new() }));
     };
-    let voting: Vec<&db::OpenMatch> = camp
-        .open_matches
-        .iter()
-        .filter(|m| m.row.status == "voting" && !m.row.draft_started())
-        .collect();
+    let finished = db::last_finished_by_slot(&state.db, &camp.camp.id).await?;
+    let mut voting: Vec<&db::OpenMatch> = camp.open_matches.iter().collect();
+    for m in &finished {
+        if !voting.iter().any(|open| open.row.slot == m.row.slot) {
+            voting.push(m);
+        }
+    }
+    voting.sort_by_key(|m| m.row.slot);
     let user_ids: Vec<u64> = voting
         .iter()
         .flat_map(|m| m.players.iter().map(|p| p.user_id as u64))
