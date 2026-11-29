@@ -1,22 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { Side } from '../api';
 import { Avatar } from './Avatar';
 import { useVotes, type OverlayPlayer, type OverlayVote } from './data';
 
-/** How long a vote's outcome stays up after the vote closes. */
-const OUTCOME_MS = 10_000;
-/** The fade at the end of it. */
-const FADE_MS = 600;
-
 const SIDE_LABEL: Record<Side, string> = { hiddenking: 'Hiddenking', archmother: 'Archmother' };
-
-/** A vote seen open that just closed, shown until `until`. */
-interface Ended {
-  vote: OverlayVote;
-  before: OverlayVote;
-  until: number;
-}
 
 function matchName(vote: OverlayVote): string {
   return vote.is_final ? 'Partida final' : `Partida ${vote.slot}`;
@@ -46,7 +34,7 @@ function Pips({ teams, needed }: { teams: OverlayVote['teams']; needed: number }
 
 function OpenVote({ vote }: { vote: OverlayVote }) {
   return (
-    <section className="ov-panel">
+    <section className="ov-panel ov-vote">
       <header className="ov-top">
         <div>
           <div className="ov-label ov-jade">{matchName(vote)}</div>
@@ -95,17 +83,19 @@ function OpenVote({ vote }: { vote: OverlayVote }) {
   );
 }
 
-/** The new teams after a refresh, with who came in from the queue, or the teams kept. */
-function Outcome({ ended, leaving }: { ended: Ended; leaving: boolean }) {
-  const { vote, before } = ended;
+/**
+ * The new teams after a refresh, with who came in from the queue, or the teams kept. `before` is
+ * the vote last seen open on this page; without it, who came in isn't known.
+ */
+function Outcome({ vote, before }: { vote: OverlayVote; before: OverlayVote | null }) {
   const refreshed = vote.state === 'refreshed';
   const players = (v: OverlayVote) => v.teams.flatMap((t) => t.players);
-  const wasIn = new Set(players(before).map((p) => p.user_id));
+  const wasIn = new Set(players(before ?? vote).map((p) => p.user_id));
   const isIn = new Set(players(vote).map((p) => p.user_id));
   const joined = players(vote).filter((p) => !wasIn.has(p.user_id));
-  const left = players(before).filter((p) => !isIn.has(p.user_id));
+  const left = before ? players(before).filter((p) => !isIn.has(p.user_id)) : [];
   return (
-    <section className={leaving ? 'ov-panel ov-leaving' : 'ov-panel'}>
+    <section className="ov-panel ov-vote">
       <header className="ov-top">
         <div>
           <div className="ov-label ov-jade">
@@ -134,6 +124,8 @@ function Outcome({ ended, leaving }: { ended: Ended; leaving: boolean }) {
           <span>
             {vote.voted}/{vote.total} votaram · Manter times: <b>{vote.keep}</b>
           </span>
+        ) : !before ? (
+          <span>Times sorteados de novo pela votação.</span>
         ) : joined.length > 0 ? (
           <span>
             Entraram da fila: <b>{joined.map((p) => p.name).join(', ')}</b> · Voltaram para a fila:{' '}
@@ -148,69 +140,35 @@ function Outcome({ ended, leaving }: { ended: Ended; leaving: boolean }) {
 }
 
 /**
- * The refresh votes of the server's camp, on a transparent background for OBS. Open votes show who
- * has voted; when one closes, its outcome shows for a few seconds and fades. `slot` keeps one
- * match's vote only.
+ * The refresh votes of the server's camp for OBS: each slot's newest match, its vote open with who
+ * has voted, then how it ended, until the next match in the slot. Nothing before the camp's first
+ * match. `slot` keeps one match's vote only.
  */
 export function VoteOverlay({ token, slot }: { token: string; slot: number | null }) {
   const votes = useVotes(token);
-  /** Votes last seen open, so a close is noticed. Votes closed before the page loaded never show. */
-  const open = useRef(new Map<string, OverlayVote>());
-  const [ended, setEnded] = useState<Ended[]>([]);
-  const [now, setNow] = useState(() => Date.now());
+  /** Each listed match's vote as last seen open, to show who came in after a refresh. */
+  const [before, setBefore] = useState<Record<string, OverlayVote>>({});
 
   useEffect(() => {
     if (votes === null) return;
-    const at = Date.now();
-    const closed: Ended[] = [];
-    for (const vote of votes) {
-      const before = open.current.get(vote.match_id);
-      if (vote.state === 'open') {
-        open.current.set(vote.match_id, vote);
-      } else if (before) {
-        open.current.delete(vote.match_id);
-        closed.push({ vote, before, until: at + OUTCOME_MS });
+    setBefore((seen) => {
+      const next: Record<string, OverlayVote> = {};
+      for (const vote of votes) {
+        if (vote.state === 'open') next[vote.match_id] = vote;
+        else if (seen[vote.match_id]) next[vote.match_id] = seen[vote.match_id];
       }
-    }
-    // Gone without a close seen, e.g. the draft started right away: nothing to show.
-    const listed = new Set(votes.map((v) => v.match_id));
-    for (const id of [...open.current.keys()]) {
-      if (!listed.has(id)) open.current.delete(id);
-    }
-    if (closed.length > 0) setEnded((list) => [...list, ...closed]);
-    setNow(at);
+      return next;
+    });
   }, [votes]);
 
-  // While an outcome is up, tick to fade it and then drop it.
-  useEffect(() => {
-    if (ended.length === 0) return;
-    const timer = window.setInterval(() => {
-      const at = Date.now();
-      setNow(at);
-      setEnded((list) => (list.some((e) => e.until <= at) ? list.filter((e) => e.until > at) : list));
-    }, 200);
-    return () => window.clearInterval(timer);
-  }, [ended.length]);
-
-  const panels = [
-    ...(votes ?? [])
-      .filter((v) => v.state === 'open')
-      .map((v) => ({ key: v.match_id, slot: v.slot, panel: <OpenVote vote={v} /> })),
-    ...ended
-      .filter((e) => e.until > now)
-      .map((e) => ({
-        key: e.vote.match_id,
-        slot: e.vote.slot,
-        panel: <Outcome ended={e} leaving={e.until - now <= FADE_MS} />,
-      })),
-  ]
-    .filter((p) => slot === null || p.slot === slot)
-    .sort((a, b) => a.slot - b.slot);
+  const shown = (votes ?? []).filter((v) => slot === null || v.slot === slot).sort((a, b) => a.slot - b.slot);
 
   return (
     <div className="ov">
-      {panels.map((p) => (
-        <div key={p.key}>{p.panel}</div>
+      {shown.map((v) => (
+        <div key={v.match_id}>
+          {v.state === 'open' ? <OpenVote vote={v} /> : <Outcome vote={v} before={before[v.match_id] ?? null} />}
+        </div>
       ))}
     </div>
   );

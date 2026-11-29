@@ -756,7 +756,7 @@ data: 111
     }
 
     #[tokio::test]
-    async fn vote_overlay_shows_who_voted_but_not_how() {
+    async fn vote_overlay_shows_who_voted_but_not_how_and_keeps_the_last_vote() {
         use refresher_core::db;
         let state = test_state(FakeLink {
             guilds: vec![111],
@@ -802,7 +802,17 @@ data: 111
         db::close_voting(pool, &camp.id, &match_id).await.unwrap();
         assert_eq!(get(&state, &path, None).await.1["votes"][0]["state"], "kept");
         db::set_manual_draft(pool, &match_id).await.unwrap();
-        assert_eq!(get(&state, &path, None).await.1["votes"], serde_json::json!([]), "gone once the draft starts");
+        let after_draft = get(&state, &path, None).await.1;
+        assert_eq!((after_draft["votes"][0]["match_id"].as_str(), after_draft["votes"][0]["state"].as_str()), (Some(match_id.as_str()), Some("kept")), "stays once the draft starts");
+        db::start_live_match(pool, &match_id, None, None).await.unwrap();
+        db::report_winner(pool, &camp.id, &match_id, "hiddenking", None).await.unwrap();
+        let finished = get(&state, &path, None).await.1;
+        assert_eq!((finished["votes"][0]["match_id"].as_str(), finished["votes"][0]["state"].as_str()), (Some(match_id.as_str()), Some("kept")), "and once the match ends");
+        assert_eq!(finished["votes"][0]["voted"], 1);
+        let (_, next) = db::create_match(pool, &camp.id, 111, db::MatchPoints::default()).await.unwrap();
+        let replaced = get(&state, &path, None).await.1;
+        assert_eq!(replaced["votes"].as_array().unwrap().len(), 1, "until the next match in its slot");
+        assert_eq!((replaced["votes"][0]["match_id"].as_str(), replaced["votes"][0]["state"].as_str()), (Some(next.as_str()), Some("open")));
     }
 
     /// Plays the next match of a 1v1 test camp, Hiddenking winning. Returns (match, winner, loser).
