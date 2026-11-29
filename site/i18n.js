@@ -79,7 +79,7 @@ const translations = {
     "rules.f3.2": "In the three final matches, each win is worth 3 points, and each loss is still worth 1 point.",
     "rules.f4": "Live broadcast",
     "rules.f4.1": "Two matches run at the same time: Farinha streams one and Nokeime streams the other.",
-    "rules.prizeText": "The total prize, currently set at R$ 3,000.00, will be split among the 6 best-ranked players at the end of the tournament.",
+    "rules.prizeText": "The total prize, currently set at R$ 3,000.00, will be split among the 12 best-ranked players at the end of the tournament.",
     "collab.title": "Contributors",
     "footer.main": "Refresher League",
     "footer.small": "Independent event, not affiliated with Valve."
@@ -163,7 +163,7 @@ const translations = {
     "rules.f3.2": "En las tres partidas finales, cada victoria pasa a valer 3 puntos y cada derrota sigue valiendo 1 punto.",
     "rules.f4": "Transmisión en vivo",
     "rules.f4.1": "Se juegan dos partidas al mismo tiempo: Farinha transmite una y Nokeime transmite la otra.",
-    "rules.prizeText": "El premio total, por ahora fijado en R$ 3.000,00, se dividirá entre los 6 jugadores mejor clasificados al final del campeonato.",
+    "rules.prizeText": "El premio total, por ahora fijado en R$ 3.000,00, se dividirá entre los 12 jugadores mejor clasificados al final del campeonato.",
     "collab.title": "Colaboradores",
     "footer.main": "Refresher League",
     "footer.small": "Evento independiente, sin vínculo con Valve."

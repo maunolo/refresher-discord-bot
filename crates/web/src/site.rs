@@ -429,7 +429,7 @@ fn without_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
 const SEPARATORS: [char; 7] = ['-', '–', '—', ':', '|', '.', '/'];
 
 /// The day, if it says one, the match and the name in a clip's title: `3`, `Replay 3`,
-/// `Partida 3 - Kashi 1v3`, `Dia 2 - 1`. The site shows only clips named like this, so the rest
+/// `Highlight Partida 3`, `Partida 3 - Kashi 1v3`, `Dia 2 - 1`. The site shows only clips named like this, so the rest
 /// stay private.
 fn replay_title(title: &str) -> Option<(Option<u32>, u32, String)> {
     let mut rest = title.trim();
@@ -442,11 +442,9 @@ fn replay_title(title: &str) -> Option<(Option<u32>, u32, String)> {
         day = Some(number);
         rest = after.trim_start().trim_start_matches(SEPARATORS).trim_start();
     }
-    for word in ["replay", "partida"] {
-        if let Some(after) = without_word(rest, word) {
-            rest = after;
-            break;
-        }
+    // `Highlight Partida 3`, `Replay 3`, `Partida 3`.
+    for word in ["highlights", "highlight", "replays", "replay", "partida"] {
+        rest = without_word(rest, word).unwrap_or(rest);
     }
     let (number, after) = leading_number(rest.trim_start_matches('#'))?;
     let after = after.trim_start();
@@ -892,13 +890,18 @@ mod tests {
 
     #[test]
     fn only_numbered_clips_are_replays_of_the_site() {
-        let t = |title| replay_title(title);
+        let t = |title: &str| replay_title(title);
         assert_eq!(t("1"), Some((None, 1, String::new())));
         assert_eq!(t(" Replay 5 "), Some((None, 5, String::new())));
         assert_eq!(t("PARTIDA 3 - Kashi 1v3"), Some((None, 3, "Kashi 1v3".to_string())));
         assert_eq!(t("Dia 2 - Partida 1"), Some((Some(2), 1, String::new())));
+        for n in 1..=5 {
+            assert_eq!(t(&format!("Highlight Partida {n}")), Some((None, n, String::new())));
+            assert_eq!(t(&format!("Highlights Partida {n}")), Some((None, n, String::new())));
+        }
+        assert_eq!(t("Dia 2 - Highlight Partida 1"), Some((Some(2), 1, String::new())));
         assert_eq!(t("dia 1 4"), Some((Some(1), 4, String::new())));
-        for private in ["Kashi 1v3", "1v3 Kashi", "3 kills", "teste", "replay", "0", "31", "dia 2", "dia 3 - 1", ""] {
+        for private in ["Kashi 1v3", "1v3 Kashi", "3 kills", "teste", "replay", "Highlight Kashi", "Highlight Partida", "0", "31", "dia 2", "dia 3 - 1", ""] {
             assert_eq!(t(private), None, "{private}");
         }
 
