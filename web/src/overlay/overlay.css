@@ -21,7 +21,6 @@
   --am: #9dbbe8;
   --jade: #d6a873;
   --gold: #c18d52;
-  --s: #e2b366;
   --muted: #96cdb0;
   --wait: #73a28b;
   --ok: #5fd39b;
@@ -244,27 +243,6 @@ h1 {
 
 .ov-crown {
   font-size: 14px;
-}
-
-.ov-s {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 3px;
-  background: rgba(226, 179, 102, 0.16);
-  color: var(--s);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 16px;
-}
-
-.ov-ss {
-  background: var(--s);
-  color: #10140f;
-}
-
-.ov-role {
-  flex: none;
-  font-size: 13px;
 }
 
 .ov-ok {

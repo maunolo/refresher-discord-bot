@@ -87,6 +87,16 @@ pub async fn run(
         CampAction::RemindVoters { match_id } => {
             remind_voters(discord, data, camp_id, &normalize(match_id)).await
         }
+        CampAction::PostCheckin => post_checkin(discord, data, guild_id, camp_id).await,
+        CampAction::StopCheckin => stop_checkin(discord, data, camp_id).await,
+        CampAction::SetCheckedIn { user_id, checked_in } => {
+            match db::set_checked_in(&data.db, camp_id, *user_id as i64, *checked_in).await? {
+                db::CheckIn::Changed | db::CheckIn::Unchanged => redraw_board(discord, data, camp_id).await,
+                db::CheckIn::Closed => bail!("Este camp não tem mensagem de fila. Poste a mensagem primeiro."),
+                db::CheckIn::NotOnRoster => bail!("Esse jogador não está no elenco."),
+                db::CheckIn::Removed => bail!("Esse jogador foi removido do camp. Devolva-o primeiro."),
+            }
+        }
         CampAction::CancelCamp => cancel_camp(discord, data, camp_id).await,
         CampAction::ResumeCamp => resume_camp(discord, data, guild_id, camp_id).await,
         CampAction::EndCamp => end_camp(discord, data, camp_id).await,
@@ -121,7 +131,68 @@ pub async fn create_camp(
     )
     .await?;
     redraw_board(discord, data, &camp.id).await?;
+    // With a check-in channel picked, the new camp gets its check-in message right away.
+    if data.settings(guild_id.get()).await?.checkin_channel_id.is_some() {
+        if let Err(err) = post_checkin(discord, data, guild_id, &camp.id).await {
+            tracing::warn!(camp = %camp.id, error = %err, "failed to post the check-in message");
+        }
+    }
     Ok(camp.id)
+}
+
+/// Posts the camp's check-in message in the server's check-in channel, deleting the one already
+/// posted, and turns the check-in on if it wasn't.
+async fn post_checkin(discord: &Discord, data: &Data, guild_id: GuildId, camp_id: &str) -> Result<()> {
+    let Some(channel_id) = data.settings(guild_id.get()).await?.checkin_channel_id else {
+        bail!("Escolha o canal da fila em Configurações primeiro.");
+    };
+    let channel_here = discord
+        .cache
+        .guild(guild_id)
+        .map(|g| g.channels.contains_key(&ChannelId::new(channel_id)))
+        .unwrap_or(false);
+    if !channel_here {
+        bail!("O canal da fila não existe mais neste servidor. Escolha outro em Configurações.");
+    }
+    let before = load(data, camp_id).await?;
+    db::start_checkin(&data.db, camp_id, channel_id as i64).await?;
+    sync::delete_checkin(discord, &before).await;
+    let state = load(data, camp_id).await?;
+    sync::redraw_checkin(discord, &data.db, &state)
+        .await
+        .map_err(|err| anyhow!("Não consegui postar no canal da fila: {err}"))?;
+    let state = load(data, camp_id).await?;
+    sync::redraw_board(discord, &data.db, &state).await?;
+    if !before.camp.checkin() {
+        let _ = channel(&state)
+            .say(
+                &discord.http,
+                format!(
+                    "A partir de agora, só entra em partida quem clicar em **Entrar na fila** em <#{channel_id}>. Quem sair da fila não perde o lugar nem os pontos."
+                ),
+            )
+            .await;
+    }
+    Ok(())
+}
+
+/// Deletes the check-in message: matches take whoever is queued again.
+async fn stop_checkin(discord: &Discord, data: &Data, camp_id: &str) -> Result<()> {
+    let before = load(data, camp_id).await?;
+    if !before.camp.checkin() {
+        bail!("Este camp não tem mensagem de fila.");
+    }
+    sync::delete_checkin(discord, &before).await;
+    db::stop_checkin(&data.db, camp_id).await?;
+    let state = load(data, camp_id).await?;
+    sync::redraw_board(discord, &data.db, &state).await?;
+    let _ = channel(&state)
+        .say(
+            &discord.http,
+            "A fila voltou ao normal: as partidas sorteiam todo mundo que está na fila, sem precisar clicar em **Entrar na fila**.",
+        )
+        .await;
+    Ok(())
 }
 
 async fn redraw_board(discord: &Discord, data: &Data, camp_id: &str) -> Result<()> {
@@ -190,6 +261,7 @@ async fn end_camp(discord: &Discord, data: &Data, camp_id: &str) -> Result<()> {
             )
             .await;
     }
+    let _ = sync::redraw_checkin(discord, &data.db, &state).await;
     Ok(())
 }
 

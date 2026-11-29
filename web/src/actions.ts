@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 
 import type { Camp, CampAction, Match } from './api';
-import { matchName } from './camp';
+import { matchName, readyCount } from './camp';
 
 /** A question asked before an action, shown in the page's confirm dialog. */
 export interface Confirm {
@@ -85,9 +85,14 @@ export function createMatchBlocked(camp: Camp): string | undefined {
   if (camp.finals) {
     return camp.open_matches.length > 0
       ? 'Na final, uma partida por vez: termine a partida aberta antes.'
-      : `A final precisa de ${camp.match_size} jogadores no camp.`;
+      : camp.checkin
+        ? `A final precisa de ${camp.match_size} jogadores no camp que clicaram em Entrar na fila.`
+        : `A final precisa de ${camp.match_size} jogadores no camp.`;
   }
   if (camp.open_matches.length >= 2) return 'As duas vagas de partida estão ocupadas.';
+  if (camp.checkin) {
+    return `Precisa de ${camp.match_size} jogadores na fila que clicaram em Entrar na fila; tem ${readyCount(camp)}.`;
+  }
   return `Precisa de ${camp.match_size} jogadores na fila.`;
 }
 

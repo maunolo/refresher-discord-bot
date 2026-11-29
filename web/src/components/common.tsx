@@ -29,6 +29,15 @@ export function RemovedChip() {
   );
 }
 
+/** The camp has check-in and the player isn't in: matches skip them, keeping their place. */
+export function AwayChip() {
+  return (
+    <span className="chip chip-removed" title="Não clicou em Entrar na fila: as partidas não sorteiam, e o lugar na fila fica">
+      Fora da fila
+    </span>
+  );
+}
+
 /** The player's category: SS rank (captains) or S rank. Nothing without one. */
 export function RankChip({ player }: { player: Pick<Player, 's_rank' | 'ss_rank'> | undefined }) {
   const rank = player ? rankOf(player) : null;

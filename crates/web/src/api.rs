@@ -105,6 +105,17 @@ pub struct CampDto {
     dm_captains: bool,
     /// What the newest match gives, the starting values for the next one.
     next_points: PointsDto,
+    /// The camp's check-in message, once posted: then matches only take players who are in.
+    checkin: Option<CheckinDto>,
+    /// The server's check-in channel (Configurações), where the message goes.
+    checkin_channel_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CheckinDto {
+    channel_id: String,
+    /// The message in Discord, else its channel.
+    discord_url: String,
 }
 
 #[derive(Serialize)]
@@ -192,6 +203,8 @@ struct PlayerDto {
     /// An admin took them out of the camp: no queue, no new matches. In an open match, they
     /// leave once it ends.
     removed: bool,
+    /// Pressed Entrar na fila; only matters while the camp has check-in.
+    checked_in: bool,
 }
 
 #[derive(Serialize)]
@@ -384,6 +397,7 @@ fn camp_dto(
                     points_adjusted: stats.adjusted,
                     mvps: stats.mvps,
                     removed: p.removed,
+                    checked_in: p.checked_in,
                 }
             })
             .collect(),
@@ -411,6 +425,11 @@ fn camp_dto(
         draft_tool: settings.use_draft_tool,
         dm_captains: settings.dm_captains,
         next_points: next_points.into(),
+        checkin: state.camp.checkin_channel_id.map(|channel_id| CheckinDto {
+            channel_id: channel_id.to_string(),
+            discord_url: discord_url(state.camp.guild_id, channel_id, state.camp.checkin_message_id),
+        }),
+        checkin_channel_id: settings.checkin_channel_id.map(|id| id.to_string()),
     }
 }
 
@@ -1257,6 +1276,9 @@ pub enum ActionRequest {
     /// The whole queue in its new order.
     ReorderQueue { user_ids: Vec<String> },
     RemindVoters { match_id: String },
+    PostCheckin,
+    StopCheckin,
+    SetCheckedIn { user_id: String, checked_in: bool },
     CancelCamp,
     ResumeCamp,
     EndCamp,
@@ -1337,6 +1359,12 @@ impl TryFrom<ActionRequest> for CampAction {
                 user_ids: user_ids.iter().map(|id| user_id(id)).collect::<Result<_, _>>()?,
             },
             ActionRequest::RemindVoters { match_id } => CampAction::RemindVoters { match_id },
+            ActionRequest::PostCheckin => CampAction::PostCheckin,
+            ActionRequest::StopCheckin => CampAction::StopCheckin,
+            ActionRequest::SetCheckedIn { user_id: id, checked_in } => CampAction::SetCheckedIn {
+                user_id: user_id(&id)?,
+                checked_in,
+            },
             ActionRequest::CancelCamp => CampAction::CancelCamp,
             ActionRequest::ResumeCamp => CampAction::ResumeCamp,
             ActionRequest::EndCamp => CampAction::EndCamp,
@@ -1400,9 +1428,12 @@ pub struct SettingsDto {
     /// `cinematic` or `competitive`.
     draft_view: &'static str,
     dm_captains: bool,
+    /// The text channel of the camps' check-in message; `None`, no check-in.
+    checkin_channel_id: Option<String>,
     /// False until an admin saves this server's settings: until then it runs on the `.env` values.
     saved: bool,
     voice_channels: Vec<ChannelDto>,
+    text_channels: Vec<ChannelDto>,
     draft_timers: Vec<u32>,
     draft_reserves: Vec<u32>,
     max_draft_bans: u32,
@@ -1431,6 +1462,8 @@ pub struct SettingsRequest {
     draft_view: Option<String>,
     #[serde(default = "yes")]
     dm_captains: bool,
+    #[serde(default)]
+    checkin_channel_id: Option<String>,
 }
 
 fn yes() -> bool {
@@ -1447,7 +1480,17 @@ fn default_bans() -> u32 {
 
 const MAX_REGION_LEN: usize = 40;
 
-fn settings_dto(settings: GuildSettings, saved: bool, voice: Vec<Channel>) -> SettingsDto {
+fn channel_dtos(channels: Vec<Channel>) -> Vec<ChannelDto> {
+    channels
+        .into_iter()
+        .map(|c| ChannelDto {
+            id: c.id.to_string(),
+            name: c.name,
+        })
+        .collect()
+}
+
+fn settings_dto(settings: GuildSettings, saved: bool, voice: Vec<Channel>, text: Vec<Channel>) -> SettingsDto {
     let id = |v: Option<u64>| v.map(|v| v.to_string());
     SettingsDto {
         queue_voice_id: id(settings.queue_voice_id),
@@ -1463,22 +1506,18 @@ fn settings_dto(settings: GuildSettings, saved: bool, voice: Vec<Channel>) -> Se
         draft_bans_per_team: settings.draft_bans_per_team,
         draft_view: settings.draft_view.as_str(),
         dm_captains: settings.dm_captains,
+        checkin_channel_id: id(settings.checkin_channel_id),
         saved,
-        voice_channels: voice
-            .into_iter()
-            .map(|c| ChannelDto {
-                id: c.id.to_string(),
-                name: c.name,
-            })
-            .collect(),
+        voice_channels: channel_dtos(voice),
+        text_channels: channel_dtos(text),
         draft_timers: DRAFT_TIMERS.to_vec(),
         draft_reserves: DRAFT_RESERVES.to_vec(),
         max_draft_bans: MAX_DRAFT_BANS,
     }
 }
 
-/// Checks a settings form against the server's voice channels.
-fn parse_settings(request: SettingsRequest, voice: &[Channel]) -> Result<GuildSettings, ApiError> {
+/// Checks a settings form against the server's voice and text channels.
+fn parse_settings(request: SettingsRequest, voice: &[Channel], text: &[Channel]) -> Result<GuildSettings, ApiError> {
     let channel = |id: Option<String>| -> Result<Option<u64>, ApiError> {
         let Some(id) = id.map(|id| id.trim().to_string()).filter(|id| !id.is_empty()) else {
             return Ok(None);
@@ -1489,6 +1528,17 @@ fn parse_settings(request: SettingsRequest, voice: &[Channel]) -> Result<GuildSe
                 "Um dos canais de voz não existe neste servidor. Escolha outro ou deixe automático.".to_string(),
             )),
         }
+    };
+    let checkin_channel_id = match request.checkin_channel_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        None => None,
+        Some(id) => match id.parse::<u64>() {
+            Ok(id) if text.iter().any(|c| c.id == id) => Some(id),
+            _ => {
+                return Err(ApiError::BadRequest(
+                    "O canal da fila não existe neste servidor. Escolha outro ou deixe sem.".to_string(),
+                ))
+            }
+        },
     };
     if !DRAFT_TIMERS.contains(&request.draft_timer_seconds) {
         return Err(ApiError::BadRequest("tempo de draft inválido".to_string()));
@@ -1527,6 +1577,7 @@ fn parse_settings(request: SettingsRequest, voice: &[Channel]) -> Result<GuildSe
         draft_bans_per_team: request.draft_bans_per_team,
         draft_view,
         dm_captains: request.dm_captains,
+        checkin_channel_id,
     })
 }
 
@@ -1537,7 +1588,12 @@ pub async fn guild_settings(
 ) -> Result<Json<SettingsDto>, ApiError> {
     managed_guild(&state, &session, guild_id)?;
     let (settings, saved) = db::guild_settings(&state.db, guild_id as i64, &state.default_settings).await?;
-    Ok(Json(settings_dto(settings, saved, state.link.voice_channels(guild_id))))
+    Ok(Json(settings_dto(
+        settings,
+        saved,
+        state.link.voice_channels(guild_id),
+        state.link.text_channels(guild_id),
+    )))
 }
 
 /// Takes effect on the next action: matches already running keep their draft and lobby.
@@ -1549,10 +1605,11 @@ pub async fn save_guild_settings(
 ) -> Result<Json<SettingsDto>, ApiError> {
     managed_guild(&state, &session, guild_id)?;
     let voice = state.link.voice_channels(guild_id);
-    let settings = parse_settings(request, &voice)?;
+    let text = state.link.text_channels(guild_id);
+    let settings = parse_settings(request, &voice, &text)?;
     tracing::info!(user_id = session.user_id, guild_id, ?settings, "server settings saved from the web");
     db::save_guild_settings(&state.db, guild_id as i64, &settings).await?;
     // The camp shows whether drafts use the draft tool.
     state.link.changes().notify(guild_id);
-    Ok(Json(settings_dto(settings, true, voice)))
+    Ok(Json(settings_dto(settings, true, voice, text)))
 }

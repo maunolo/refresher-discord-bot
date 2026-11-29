@@ -363,6 +363,7 @@ mod tests {
                 draft_bans_per_team: 2,
                 draft_view: refresher_core::draft::DraftView::Cinematic,
                 dm_captains: true,
+                checkin_channel_id: None,
             },
             site_cache: Default::default(),
             site_access: Default::default(),
@@ -1217,6 +1218,13 @@ data: 111
         assert_eq!(post(&state, &path, Some(&token), restore).await.0, StatusCode::OK);
         let cancel = r#"{"type": "cancel_match", "match_id": "ABC123"}"#;
         assert_eq!(post(&state, &path, Some(&token), cancel).await.0, StatusCode::OK);
+        for checkin in [
+            r#"{"type": "post_checkin"}"#,
+            r#"{"type": "set_checked_in", "user_id": "5", "checked_in": true}"#,
+            r#"{"type": "stop_checkin"}"#,
+        ] {
+            assert_eq!(post(&state, &path, Some(&token), checkin).await.0, StatusCode::OK, "{checkin}");
+        }
 
         let actions = link.actions.lock().unwrap();
         assert_eq!(
@@ -1232,6 +1240,9 @@ data: 111
                 CampAction::RemovePlayer { user_id: 5 },
                 CampAction::RestorePlayer { user_id: 5 },
                 CampAction::CancelMatch { match_id: "ABC123".to_string() },
+                CampAction::PostCheckin,
+                CampAction::SetCheckedIn { user_id: 5, checked_in: true },
+                CampAction::StopCheckin,
             ]
         );
     }
@@ -1393,6 +1404,15 @@ data: 111
         ] {
             assert_eq!(put(&state, "/api/guilds/111/settings", Some(&token), &bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
         }
+
+        // The check-in channel is one of the server's text channels, or none.
+        assert_eq!(body["text_channels"][0]["id"], "1110");
+        assert_eq!(body["checkin_channel_id"], serde_json::Value::Null);
+        let checkin = form.replace("\"draft_timer_seconds\": 45", "\"draft_timer_seconds\": 45, \"checkin_channel_id\": \"1110\"");
+        assert_eq!(put(&state, "/api/guilds/111/settings", Some(&token), &checkin).await.0, StatusCode::OK);
+        assert_eq!(get(&state, "/api/guilds/111/settings", Some(&token)).await.1["checkin_channel_id"], "1110");
+        let elsewhere = checkin.replace("\"1110\"", "\"2220\"");
+        assert_eq!(put(&state, "/api/guilds/111/settings", Some(&token), &elsewhere).await.0, StatusCode::BAD_REQUEST);
 
         let manual = form.replace("\"create_lobby\": false", "\"create_lobby\": false, \"use_draft_tool\": false");
         assert_eq!(put(&state, "/api/guilds/111/settings", Some(&token), &manual).await.0, StatusCode::OK);

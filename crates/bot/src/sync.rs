@@ -10,7 +10,54 @@ use crate::settings::GuildSettings;
 use crate::state::{with_guild_lock, Data};
 use crate::voice::{self, VoiceDest};
 
+/// The camp's message in its channel, and its check-in message if it has one.
 pub async fn redraw_board(discord: &Discord, pool: &SqlitePool, state: &CampState) -> Result<()> {
+    redraw_queue_board(discord, pool, state).await?;
+    // The check-in message lives in another channel: a problem there never blocks the camp.
+    if let Err(err) = redraw_checkin(discord, pool, state).await {
+        tracing::warn!(camp = %state.camp.id, error = %err, "failed to update the check-in message");
+    }
+    Ok(())
+}
+
+/// The check-in message, posted again if it was deleted. Nothing without check-in.
+pub async fn redraw_checkin(discord: &Discord, pool: &SqlitePool, state: &CampState) -> Result<()> {
+    let Some(channel_id) = state.camp.checkin_channel_id else {
+        return Ok(());
+    };
+    let channel = ChannelId::new(channel_id as u64);
+    let embed = crate::ui::checkin_embed(state);
+    let components = crate::ui::checkin_components(state);
+    if let Some(id) = state.camp.checkin_message_id {
+        if channel
+            .edit_message(
+                &discord.http,
+                id as u64,
+                EditMessage::new().embed(embed.clone()).components(components.clone()),
+            )
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    let msg = channel
+        .send_message(&discord.http, CreateMessage::new().embed(embed).components(components))
+        .await?;
+    db::set_checkin_message(pool, &state.camp.id, msg.id.get() as i64).await?;
+    Ok(())
+}
+
+/// Deletes the camp's check-in message, if it has one.
+pub async fn delete_checkin(discord: &Discord, state: &CampState) {
+    if let (Some(channel), Some(message)) = (state.camp.checkin_channel_id, state.camp.checkin_message_id) {
+        let _ = ChannelId::new(channel as u64)
+            .delete_message(&discord.http, message as u64)
+            .await;
+    }
+}
+
+async fn redraw_queue_board(discord: &Discord, pool: &SqlitePool, state: &CampState) -> Result<()> {
     let channel = ChannelId::new(state.camp.channel_id as u64);
     let embed = if state.camp.status == "signup" {
         crate::ui::signup_embed(state)

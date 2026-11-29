@@ -59,6 +59,10 @@ export interface Camp {
   dm_captains: boolean;
   /** What the newest match gives, the starting values for the next one. */
   next_points: MatchPoints;
+  /** The camp's check-in message (Entrar na fila / Sair da fila), once posted: matches only take players who are in. */
+  checkin: { channel_id: string; discord_url: string } | null;
+  /** The server's check-in channel, from Configurações; the message goes there. */
+  checkin_channel_id: string | null;
 }
 
 /** What a match gives each player: `win` to the winning side, `loss` to the losing one. */
@@ -137,6 +141,8 @@ export interface Player {
   mvps: number;
   /** An admin took them out of the camp: no queue, no new matches. In an open match, they leave once it ends. */
   removed: boolean;
+  /** Pressed Entrar na fila; only counts while the camp has check-in. */
+  checked_in: boolean;
 }
 
 export interface Match {
@@ -232,6 +238,9 @@ export type CampAction =
   | { type: 'start_queue' }
   | { type: 'reorder_queue'; user_ids: string[] }
   | { type: 'remind_voters'; match_id: string }
+  | { type: 'post_checkin' }
+  | { type: 'stop_checkin' }
+  | { type: 'set_checked_in'; user_id: string; checked_in: boolean }
   | { type: 'cancel_camp' }
   | { type: 'resume_camp' }
   | { type: 'end_camp' };
@@ -256,6 +265,8 @@ export interface SettingsForm {
   draft_view: DraftView;
   /** DM each captain the invite link. */
   dm_captains: boolean;
+  /** The text channel of the camps' check-in message; null, no check-in. */
+  checkin_channel_id: string | null;
 }
 
 export type DraftView = 'cinematic' | 'competitive';
@@ -264,6 +275,7 @@ export interface Settings extends SettingsForm {
   /** False until an admin saves: the server runs on the bot's .env values. */
   saved: boolean;
   voice_channels: Channel[];
+  text_channels: Channel[];
   draft_timers: number[];
   draft_reserves: number[];
   max_draft_bans: number;

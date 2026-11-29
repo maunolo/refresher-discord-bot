@@ -1,10 +1,10 @@
 import { useActions } from '../actions';
 import type { Camp, RecentMatch } from '../api';
-import { matchesWord, SIDE_LABEL, playerName, points, queuedPlayers, ranking } from '../camp';
+import { matchesWord, SIDE_LABEL, pickable, playerName, points, queuedPlayers, ranking, readyCount } from '../camp';
 import { matchHref, routeHref } from '../route';
 import { useState } from 'react';
 
-import { CardLink, DiscordLink, MvpTag, RoleChip, RankChip } from './common';
+import { AwayChip, CardLink, DiscordLink, MvpTag, RoleChip, RankChip } from './common';
 import { MvpDialog } from './ResultDialogs';
 
 const PLAYERS_MOVED_ON = 'Os jogadores já estão em outra partida.';
@@ -80,7 +80,7 @@ export function QueuePanel({ camp }: { camp: Camp }) {
   const queue = queuedPlayers(camp);
   const upNext = new Set(camp.up_next);
   // In the finals, the top of the ranking plays: the queue's length doesn't matter.
-  const missing = camp.match_size - (camp.finals ? camp.up_next.length : queue.length);
+  const missing = camp.match_size - (camp.finals ? camp.up_next.length : readyCount(camp));
   return (
     <aside className="card queue" aria-labelledby="queue-title">
       <div className="card-head">
@@ -114,6 +114,7 @@ export function QueuePanel({ camp }: { camp: Camp }) {
                 <span className="up-next" />
               )}
               <span className="ellipsis">{playerName(camp, p.user_id)}</span>
+              {!pickable(camp, p) && <AwayChip />}
               <RankChip player={p} />
               <RoleChip role={p.role} />
               <span className="row-end muted small">{matchesWord(p.matches_played)}</span>

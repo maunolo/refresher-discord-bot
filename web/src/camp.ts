@@ -191,6 +191,16 @@ export function queuedPlayers(camp: Camp): Player[] {
     .sort((a, b) => (a.queue_position ?? Infinity) - (b.queue_position ?? Infinity));
 }
 
+/** Whether a match can take the player: always, unless the camp has check-in and they aren't in. */
+export function pickable(camp: Camp, player: Player): boolean {
+  return camp.checkin === null || player.checked_in;
+}
+
+/** Queued players a match can take. */
+export function readyCount(camp: Camp): number {
+  return queuedPlayers(camp).filter((p) => pickable(camp, p)).length;
+}
+
 /** Share of finished matches won, or "—" before the first. */
 export function winRate(player: Player): string {
   return player.matches_played > 0 ? `${Math.round((player.wins * 100) / player.matches_played)}%` : '—';

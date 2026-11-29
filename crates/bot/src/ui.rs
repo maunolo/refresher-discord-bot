@@ -1,5 +1,6 @@
-//! What players see in Discord: the camp's queue message and one message per match. Admin
-//! actions live on the web admin page, so the only buttons here are the players' own.
+//! What players see in Discord: the camp's queue message, its check-in message and one message
+//! per match. Admin actions live on the web admin page, so the only buttons here are the players'
+//! own.
 
 use std::collections::HashMap;
 
@@ -133,15 +134,17 @@ fn queued_players(state: &CampState) -> Vec<&PlayerRow> {
     q
 }
 
-fn queue_line(index: usize, player: &PlayerRow, up_next: bool) -> String {
+/// `away`: the camp has check-in and they aren't in, so matches skip them.
+fn queue_line(index: usize, player: &PlayerRow, up_next: bool, away: bool) -> String {
     format!(
-        "`{:>2}.` {} {} ({} {}, {} pts)",
+        "`{:>2}.` {} {} ({} {}, {} pts){}",
         index + 1,
         if up_next { "→" } else { " " },
         mention(player.user_id),
         player.matches_played,
         if player.matches_played == 1 { "partida" } else { "partidas" },
-        player.points
+        player.points,
+        if away { " · fora da fila" } else { "" }
     )
 }
 
@@ -176,6 +179,12 @@ pub fn board_embed(state: &CampState, up_next: &[i64]) -> CreateEmbed {
     } else {
         "Os próximos times saem da fila quando um admin cria a partida, quem jogou menos partidas no camp primeiro. **→** indica quem entra no próximo sorteio.".to_string()
     };
+    let picking = match state.camp.checkin_channel_id {
+        Some(channel) => format!(
+            "{picking}\nSó entra em partida quem clicou em **Entrar na fila** em <#{channel}>; quem está *fora da fila* espera a vez sem perder o lugar."
+        ),
+        None => picking,
+    };
     let mut embed = CreateEmbed::new()
         .title(format!("Camp de Deadlock {}", state.camp.id))
         .description(format!(
@@ -195,7 +204,7 @@ pub fn board_embed(state: &CampState, up_next: &[i64]) -> CreateEmbed {
         let lines: Vec<String> = queue
             .iter()
             .enumerate()
-            .map(|(i, p)| queue_line(i, p, up_next.contains(&p.user_id)))
+            .map(|(i, p)| queue_line(i, p, up_next.contains(&p.user_id), !state.pickable(p)))
             .collect();
         for (i, chunk) in pack_field_chunks(&lines).into_iter().enumerate() {
             let name = if i == 0 {
@@ -222,6 +231,72 @@ pub fn board_embed(state: &CampState, up_next: &[i64]) -> CreateEmbed {
         );
     }
     embed
+}
+
+/// Where a checked-in player is, after their name on the check-in message.
+fn checkin_place(state: &CampState, player: &PlayerRow) -> String {
+    let in_match = state
+        .open_matches
+        .iter()
+        .find(|m| m.players.iter().any(|p| p.user_id == player.user_id));
+    match in_match {
+        Some(m) if m.row.is_final => " · na partida final".to_string(),
+        Some(m) => format!(" · na partida {}", m.row.slot),
+        None => String::new(),
+    }
+}
+
+/// The check-in message: who is in, and the buttons to get in and out. Plain names, no
+/// category or role.
+pub fn checkin_embed(state: &CampState) -> CreateEmbed {
+    let open = matches!(state.camp.status.as_str(), "signup" | "running");
+    let embed = CreateEmbed::new()
+        .title(format!("Fila do camp {}", state.camp.id))
+        .footer(footer(&state.camp.id));
+    if !open {
+        return embed.description(format!(
+            "O camp está {}. A fila fechou.",
+            status_label(&state.camp.status)
+        ));
+    }
+    let active: Vec<&PlayerRow> = state.active_players().collect();
+    let checked: Vec<&PlayerRow> = active.iter().copied().filter(|p| p.checked_in).collect();
+    let out = active.len() - checked.len();
+    let mut embed = embed.description(format!(
+        "Clique em **Entrar na fila** quando estiver pronto para jogar e em **Sair da fila** se precisar parar. As partidas só sorteiam quem está na fila; quem sai não perde o lugar nem os pontos.\nSó quem está no elenco do camp pode clicar.\n\nNa fila: **{}** · Fora: **{out}**",
+        checked.len()
+    ));
+    if checked.is_empty() {
+        return embed.field("Na fila", "_ninguém ainda_", false);
+    }
+    let lines: Vec<String> = checked
+        .iter()
+        .map(|p| format!("{}{}", mention(p.user_id), checkin_place(state, p)))
+        .collect();
+    for (i, chunk) in pack_field_chunks(&lines).into_iter().enumerate() {
+        let name = if i == 0 {
+            format!("Na fila ({})", checked.len())
+        } else {
+            format!("Na fila ({})", i + 1)
+        };
+        embed = embed.field(name, chunk, false);
+    }
+    embed
+}
+
+/// Entrar na fila and Sair da fila, while the camp is in signup or running.
+pub fn checkin_components(state: &CampState) -> Vec<CreateActionRow> {
+    if !matches!(state.camp.status.as_str(), "signup" | "running") {
+        return Vec::new();
+    }
+    vec![CreateActionRow::Buttons(vec![
+        CreateButton::new(format!("queue_in:{}", state.camp.id))
+            .label("Entrar na fila")
+            .style(ButtonStyle::Success),
+        CreateButton::new(format!("queue_out:{}", state.camp.id))
+            .label("Sair da fila")
+            .style(ButtonStyle::Secondary),
+    ])]
 }
 
 fn teams_text(state: &CampState, players: &[MatchPlayerRow], party_code: Option<&str>) -> String {

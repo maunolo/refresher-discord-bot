@@ -34,6 +34,7 @@ function formOf(settings: Settings): SettingsForm {
     draft_bans_per_team: settings.draft_bans_per_team,
     draft_view: settings.draft_view,
     dm_captains: settings.dm_captains,
+    checkin_channel_id: settings.checkin_channel_id,
   };
 }
 
@@ -156,6 +157,42 @@ export function SettingsView({ guildId, guildName }: { guildId: string; guildNam
                 </div>
               );
             })}
+          </div>
+        </fieldset>
+
+        <fieldset className="card settings-group">
+          <legend className="settings-legend">Fila no Discord</legend>
+          <p className="muted small">
+            O bot posta neste canal uma mensagem com os botões Entrar na fila e Sair da fila e a lista de quem está na fila.
+            Com ela, as partidas só sorteiam quem clicou em Entrar na fila; quem sai não perde o lugar nem os pontos. Só
+            quem está no elenco do camp consegue clicar. Camps novos ganham a mensagem ao serem criados; num camp em
+            andamento, poste pela página Fila.
+          </p>
+          <div className="field">
+            <label htmlFor="checkin-channel">Canal da fila</label>
+            {(() => {
+              const value = form.checkin_channel_id ?? '';
+              const missing = value !== '' && !settings.text_channels.some((c) => c.id === value);
+              return (
+                <>
+                  <select
+                    id="checkin-channel"
+                    className="input"
+                    value={value}
+                    onChange={(e) => update({ checkin_channel_id: e.target.value || null })}
+                  >
+                    <option value="">Nenhum: as partidas sorteiam todo mundo da fila</option>
+                    {missing && <option value={value}>Canal removido do servidor</option>}
+                    {settings.text_channels.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        #{c.name}
+                      </option>
+                    ))}
+                  </select>
+                  {missing && <span className="error small">Esse canal não existe mais. Escolha outro.</span>}
+                </>
+              );
+            })()}
           </div>
         </fieldset>
 
