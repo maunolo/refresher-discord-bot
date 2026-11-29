@@ -10,7 +10,6 @@ const OUTCOME_MS = 10_000;
 const FADE_MS = 600;
 
 const SIDE_LABEL: Record<Side, string> = { hiddenking: 'Hiddenking', archmother: 'Archmother' };
-const ROLE_TAG = { tank: '🛡️', carry: '🎯', support: '✨' } as const;
 
 /** A vote seen open that just closed, shown until `until`. */
 interface Ended {
@@ -29,8 +28,6 @@ function Player({ player }: { player: OverlayPlayer }) {
       <Avatar name={player.name} url={player.avatar_url} />
       {player.captain && <span className="ov-crown">👑</span>}
       <span className="ov-name">{player.name}</span>
-      {player.ss_rank ? <span className="ov-s ov-ss">SS</span> : player.s_rank && <span className="ov-s">S</span>}
-      {player.role && <span className="ov-role">{ROLE_TAG[player.role]}</span>}
     </span>
   );
 }

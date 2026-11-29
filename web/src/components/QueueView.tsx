@@ -2,9 +2,9 @@ import { useState, type DragEvent } from 'react';
 
 import { useActions } from '../actions';
 import type { Camp } from '../api';
-import { matchesWord, playerById, playerName, points, queuedPlayers } from '../camp';
+import { matchesWord, pickable, playerById, playerName, points, queuedPlayers, readyCount } from '../camp';
 import { routeHref } from '../route';
-import { DiscordLink, RoleChip, RankChip } from './common';
+import { AwayChip, DiscordLink, RoleChip, RankChip } from './common';
 import { ArrowDownIcon, ArrowUpIcon, GripIcon, ToTopIcon } from './Icons';
 
 function sameMembers(a: string[], b: string[]): boolean {
@@ -20,6 +20,103 @@ function moved(order: string[], from: number, to: number): string[] {
   return next;
 }
 
+/**
+ * The camp's check-in message in Discord (Entrar na fila / Sair da fila): posting it, again, or
+ * turning it off. With it, matches only take players who are in.
+ */
+function CheckinCard({ camp }: { camp: Camp }) {
+  const { run, busy } = useActions();
+  const active = camp.players.filter((p) => !p.removed);
+  const inCount = active.filter((p) => p.checked_in).length;
+  return (
+    <section className="card" aria-labelledby="checkin-title">
+      <div className="card-head">
+        <h2 id="checkin-title" className="small-title">
+          Entrar na fila, no Discord
+        </h2>
+        <span className={camp.checkin ? 'pill pill-running' : 'pill pill-muted'}>
+          {camp.checkin ? 'Ligado' : 'Desligado'}
+        </span>
+      </div>
+      {camp.checkin ? (
+        <>
+          <p className="muted small">
+            As partidas só sorteiam quem clicou em Entrar na fila. Na fila: <strong>{inCount}</strong> de {active.length}.
+            Quem está fora não perde o lugar nem os pontos.
+          </p>
+          <DiscordLink url={camp.checkin.discord_url} label="Abrir a mensagem da fila" />
+          <div className="inline-actions">
+            <button
+              type="button"
+              className="button button-small button-ghost"
+              disabled={busy || camp.checkin_channel_id === null}
+              title={camp.checkin_channel_id === null ? 'Escolha o canal da fila em Configurações.' : undefined}
+              onClick={() => run({ type: 'post_checkin' }, { success: 'Mensagem da fila postada de novo.' })}
+            >
+              Postar de novo
+            </button>
+            <button
+              type="button"
+              className="button button-small button-ghost"
+              disabled={busy}
+              onClick={() =>
+                run(
+                  { type: 'stop_checkin' },
+                  {
+                    confirm: {
+                      title: 'Desligar a fila do Discord?',
+                      message: 'O bot apaga a mensagem da fila, e as partidas voltam a sortear todo mundo que está na fila.',
+                      note: 'Quem estava dentro ou fora fica guardado só até ligar de novo: ao ligar, todos começam fora, menos quem estiver em partida.',
+                      action: 'Desligar',
+                    },
+                  },
+                )
+              }
+            >
+              Desligar
+            </button>
+          </div>
+        </>
+      ) : camp.checkin_channel_id === null ? (
+        <p className="muted small">
+          Escolha o canal da fila em <a href={routeHref('settings')}>Configurações</a>: o bot posta lá uma mensagem com
+          Entrar na fila e Sair da fila, e as partidas passam a sortear só quem entrou.
+        </p>
+      ) : (
+        <>
+          <p className="muted small">
+            O bot posta no canal da fila uma mensagem com Entrar na fila e Sair da fila. A partir daí, as partidas só
+            sorteiam quem clicar em Entrar na fila.
+          </p>
+          <div className="inline-actions">
+            <button
+              type="button"
+              className="button button-small button-primary"
+              disabled={busy}
+              onClick={() =>
+                run(
+                  { type: 'post_checkin' },
+                  {
+                    confirm: {
+                      title: 'Postar a mensagem da fila?',
+                      message:
+                        'A partir de agora, as partidas só sorteiam quem clicar em Entrar na fila. Quem está em partida já começa na fila; os outros precisam clicar.',
+                      note: 'O bot avisa no canal do camp. Dá para desligar depois.',
+                      action: 'Postar mensagem',
+                    },
+                  },
+                )
+              }
+            >
+              Postar mensagem da fila
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 /** The queue in order, with ↑ ↓ and drag to change it. Changes stay on the page until saved. */
 export function QueueView({ camp }: { camp: Camp }) {
   const { run, busy } = useActions();
@@ -30,19 +127,22 @@ export function QueueView({ camp }: { camp: Camp }) {
 
   if (camp.status !== 'running') {
     return (
-      <section className="card empty-card">
-        <h2>Sem fila agora</h2>
-        <p className="muted small">
-          {camp.status === 'signup'
-            ? 'A fila começa quando um admin inicia a fila em Jogadores, com o elenco completo ou com o bastante para uma partida.'
-            : 'A fila só existe com o camp em andamento.'}
-        </p>
-        {camp.status === 'signup' && (
-          <a className="button button-primary" href={routeHref('players')}>
-            Abrir Jogadores
-          </a>
-        )}
-      </section>
+      <div className="stack">
+        <section className="card empty-card">
+          <h2>Sem fila agora</h2>
+          <p className="muted small">
+            {camp.status === 'signup'
+              ? 'A fila começa quando um admin inicia a fila em Jogadores, com o elenco completo ou com o bastante para uma partida.'
+              : 'A fila só existe com o camp em andamento.'}
+          </p>
+          {camp.status === 'signup' && (
+            <a className="button button-primary" href={routeHref('players')}>
+              Abrir Jogadores
+            </a>
+          )}
+        </section>
+        {camp.status === 'signup' && <CheckinCard camp={camp} />}
+      </div>
     );
   }
 
@@ -52,7 +152,7 @@ export function QueueView({ camp }: { camp: Camp }) {
   const stale = draft !== null && !sameMembers(draft, serverOrder);
   const upNext = new Set(camp.up_next);
   // In the finals, the top of the ranking plays: the queue's length doesn't matter.
-  const missing = camp.match_size - (camp.finals ? camp.up_next.length : serverOrder.length);
+  const missing = camp.match_size - (camp.finals ? camp.up_next.length : readyCount(camp));
   const move = (from: number, to: number) => {
     if (to < 0 || to >= order.length || from === to) return;
     setDraft(moved(order, from, to));
@@ -121,8 +221,12 @@ export function QueueView({ camp }: { camp: Camp }) {
             {camp.finals
               ? `Final: cada partida é jogada pelos ${camp.match_size} primeiros do ranking. Marcados com → jogam a próxima; a ordem da fila só desempata quem tem os mesmos pontos, MVPs, partidas e vitórias.`
               : missing > 0
-                ? `Uma partida precisa de ${camp.match_size}. Faltam ${missing}; os próximos entram quando uma partida terminar.`
-                : 'Marcados com → entram na próxima partida: quem jogou menos partidas no camp, na ordem da fila.'}
+                ? camp.checkin
+                  ? `Uma partida precisa de ${camp.match_size} na fila que clicaram em Entrar na fila. Faltam ${missing}.`
+                  : `Uma partida precisa de ${camp.match_size}. Faltam ${missing}; os próximos entram quando uma partida terminar.`
+                : camp.checkin
+                  ? 'Marcados com → entram na próxima partida: quem jogou menos partidas no camp, na ordem da fila, entre quem clicou em Entrar na fila.'
+                  : 'Marcados com → entram na próxima partida: quem jogou menos partidas no camp, na ordem da fila.'}
           </p>
         )}
         {order.length === 0 ? (
@@ -157,10 +261,22 @@ export function QueueView({ camp }: { camp: Camp }) {
                     {draft === null && missing <= 0 && upNext.has(id) ? '→' : ''}
                   </span>
                   <span className="ellipsis">{name}</span>
+                  {player && !pickable(camp, player) && <AwayChip />}
                   <RankChip player={player} />
                   <RoleChip role={player?.role ?? null} />
                   <span className="row-end muted small queue-seg">{matchesWord(player?.matches_played ?? 0)}</span>
                   <span className="mono small points">{points(player?.points ?? 0)}</span>
+                  {camp.checkin && player && (
+                    <button
+                      type="button"
+                      className="button button-small button-ghost"
+                      disabled={busy}
+                      title={player.checked_in ? 'Como se tivesse clicado em Sair da fila' : 'Como se tivesse clicado em Entrar na fila'}
+                      onClick={() => run({ type: 'set_checked_in', user_id: id, checked_in: !player.checked_in })}
+                    >
+                      {player.checked_in ? 'Tirar' : 'Pôr na fila'}
+                    </button>
+                  )}
                   <span className="reorder-buttons">
                     <button
                       type="button"
@@ -200,6 +316,7 @@ export function QueueView({ camp }: { camp: Camp }) {
         )}
       </section>
       <aside className="split-aside">
+        <CheckinCard camp={camp} />
         <section className="card" aria-labelledby="queue-rules-title">
           <h2 id="queue-rules-title">Como a fila anda</h2>
           <p className="muted small">

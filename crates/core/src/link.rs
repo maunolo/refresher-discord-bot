@@ -119,6 +119,13 @@ pub enum CampAction {
     ReorderQueue { user_ids: Vec<u64> },
     /// Mentions, in the camp's channel, the players of a match who haven't voted yet.
     RemindVoters { match_id: String },
+    /// Posts the camp's check-in message (Entrar na fila / Sair da fila) in the server's check-in
+    /// channel, again if it's already there. From then on matches only take players who are in.
+    PostCheckin,
+    /// Deletes the check-in message: matches take whoever is queued again.
+    StopCheckin,
+    /// Puts a player in or out of the check-in, as if they pressed the button.
+    SetCheckedIn { user_id: u64, checked_in: bool },
     /// Soft: the camp keeps its data and can be resumed.
     CancelCamp,
     ResumeCamp,

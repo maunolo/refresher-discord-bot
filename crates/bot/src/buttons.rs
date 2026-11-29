@@ -1,5 +1,5 @@
-//! The buttons players press in Discord: the refresh vote and the captains' draft link.
-//! Everything an admin does happens on the web admin page.
+//! The buttons players press in Discord: the check-in, the refresh vote and the captains' draft
+//! link. Everything an admin does happens on the web admin page.
 
 use anyhow::{anyhow, Result};
 use serenity::all::{
@@ -7,7 +7,7 @@ use serenity::all::{
     CreateInteractionResponseMessage,
 };
 
-use crate::db::{self, RefreshOutcome};
+use crate::db::{self, CheckIn, RefreshOutcome};
 use crate::discord::Discord;
 use crate::state::{with_guild_lock, Data};
 use crate::sync;
@@ -75,6 +75,8 @@ async fn handle_locked(ctx: &Context, data: &Data, interaction: &ComponentIntera
         ["captain_link", camp_id, match_id] => {
             captain_link(ctx, data, interaction, camp_id, match_id).await
         }
+        ["queue_in", camp_id] => check_in(ctx, data, interaction, camp_id, true).await,
+        ["queue_out", camp_id] => check_in(ctx, data, interaction, camp_id, false).await,
         // Admin buttons left on messages from before the admin page.
         _ => {
             ephemeral(
@@ -163,6 +165,43 @@ async fn vote_choice(
             Ok(())
         }
     }
+}
+
+/// Entrar na fila / Sair da fila on the check-in message. Only players on the camp's roster.
+async fn check_in(
+    ctx: &Context,
+    data: &Data,
+    interaction: &ComponentInteraction,
+    camp_id: &str,
+    checked_in: bool,
+) -> Result<()> {
+    let user_id = interaction.user.id.get() as i64;
+    let reply = match db::set_checked_in(&data.db, camp_id, user_id, checked_in).await? {
+        CheckIn::Closed => "A fila deste camp está fechada.",
+        CheckIn::NotOnRoster => "Só quem está no elenco do camp pode entrar na fila. Fale com um admin.",
+        CheckIn::Removed => "Um admin te removeu do camp. Fale com um admin para voltar.",
+        CheckIn::Unchanged if checked_in => "Você já está na fila.",
+        CheckIn::Unchanged => "Você já está fora da fila.",
+        CheckIn::Changed => {
+            ack(ctx, interaction).await?;
+            let state = db::load_camp(&data.db, camp_id)
+                .await?
+                .ok_or_else(|| anyhow!("camp não encontrado"))?;
+            sync::redraw_board(&Discord::from(ctx), &data.db, &state).await?;
+            let playing = state
+                .open_matches
+                .iter()
+                .any(|m| m.players.iter().any(|p| p.user_id == user_id));
+            let text = match (checked_in, playing) {
+                (true, _) => "Você entrou na fila: as próximas partidas podem te sortear.",
+                (false, true) => "Você saiu da fila: termine a partida atual. Depois, as partidas novas não te sorteiam até você clicar em **Entrar na fila** de novo. Seu lugar e seus pontos continuam.",
+                (false, false) => "Você saiu da fila: as partidas novas não te sorteiam até você clicar em **Entrar na fila** de novo. Seu lugar e seus pontos continuam.",
+            };
+            followup(ctx, interaction, text).await;
+            return Ok(());
+        }
+    };
+    ephemeral(ctx, interaction, reply).await
 }
 
 /// Shows a captain the draft's invite link, in case the DM didn't arrive.

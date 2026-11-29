@@ -135,6 +135,19 @@ impl DemoLink {
                     anyhow::bail!("Todos já votaram.");
                 }
             }
+            CampAction::PostCheckin => {
+                let (settings, _) = db::guild_settings(pool, guild, &demo_settings()).await?;
+                let Some(channel) = settings.checkin_channel_id else {
+                    anyhow::bail!("Escolha o canal da fila em Configurações primeiro.");
+                };
+                db::start_checkin(pool, camp_id, channel as i64).await?;
+            }
+            CampAction::StopCheckin => db::stop_checkin(pool, camp_id).await?,
+            CampAction::SetCheckedIn { user_id, checked_in } => {
+                if db::set_checked_in(pool, camp_id, user_id as i64, checked_in).await? == db::CheckIn::Closed {
+                    anyhow::bail!("Este camp não tem mensagem de fila. Poste a mensagem primeiro.");
+                }
+            }
             CampAction::CancelCamp => db::cancel_camp(pool, camp_id).await?,
             CampAction::ResumeCamp => {
                 db::resume_camp(pool, camp_id, guild).await?;
@@ -160,6 +173,7 @@ impl BotLink for DemoLink {
         vec![
             Channel { id: 10, name: "camp-deadlock".to_string() },
             Channel { id: 11, name: "testes-bot".to_string() },
+            Channel { id: 12, name: "fila-do-camp".to_string() },
         ]
     }
 
@@ -246,6 +260,7 @@ fn demo_settings() -> GuildSettings {
         draft_bans_per_team: 2,
         draft_view: refresher_core::draft::DraftView::Cinematic,
         dm_captains: true,
+        checkin_channel_id: Some(12),
     }
 }
 

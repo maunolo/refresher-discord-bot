@@ -34,6 +34,9 @@ pub struct GuildSettings {
     /// DM each captain the draft's invite link. Either way, captains can open it from the
     /// match message's captain-only button.
     pub dm_captains: bool,
+    /// The text channel of the camps' check-in message (Entrar na fila / Sair da fila). Without
+    /// one, there's no check-in: matches take whoever is queued.
+    pub checkin_channel_id: Option<u64>,
 }
 
 impl GuildSettings {
@@ -53,6 +56,7 @@ impl GuildSettings {
             draft_bans_per_team: 2,
             draft_view: DraftView::Cinematic,
             dm_captains: true,
+            checkin_channel_id: None,
         }
     }
 

@@ -24,18 +24,27 @@ pub struct CampRow {
     /// In the finals: every new match is played by the top of the ranking (`next_finalists`),
     /// one at a time, instead of the front of the queue.
     pub finals: bool,
+    /// Where the camp's check-in message is (`start_checkin`). Set, matches only take players
+    /// who pressed Entrar na fila.
+    pub checkin_channel_id: Option<i64>,
+    pub checkin_message_id: Option<i64>,
 }
 
 /// What `CAMP_COLUMNS` reads, in its order.
-type CampColumns = (String, i64, i64, Option<i64>, i64, i64, String, i64, bool);
+type CampColumns = (String, i64, i64, Option<i64>, i64, i64, String, i64, bool, Option<i64>, Option<i64>);
 
 /// The columns a `CampRow` reads, for `SELECT {CAMP_COLUMNS} FROM camps`.
-const CAMP_COLUMNS: &str =
-    "id, guild_id, channel_id, board_message_id, target_size, match_size, status, match_count, finals != 0";
+const CAMP_COLUMNS: &str = "id, guild_id, channel_id, board_message_id, target_size, match_size, status, match_count,
+     finals != 0, checkin_channel_id, checkin_message_id";
 
 impl CampRow {
     pub fn layout(&self) -> CampLayout {
         CampLayout::from_match_size(self.match_size)
+    }
+
+    /// The camp has a check-in message: matches only take players who are in.
+    pub fn checkin(&self) -> bool {
+        self.checkin_channel_id.is_some()
     }
 }
 
@@ -56,6 +65,9 @@ pub struct PlayerRow {
     /// Taken out of the camp by an admin: never queued or picked again. Still in their match if
     /// they were in one (location `match_N`), `removed` once it ends.
     pub removed: bool,
+    /// Pressed Entrar na fila on the check-in message (or an admin put them in). Only counts while
+    /// the camp has check-in: then matches take only these players.
+    pub checked_in: bool,
 }
 
 impl PlayerRow {
@@ -159,6 +171,10 @@ const PLAYERS_WITH_ROLES: &str = "FROM camp_players p
      JOIN camps c ON c.id = p.camp_id
      LEFT JOIN guild_player_roles r ON r.guild_id = c.guild_id AND r.user_id = p.user_id";
 
+/// Whether player `p` (of camp `c`, as in `PLAYERS_WITH_ROLES`) can be picked for a match: always,
+/// unless the camp has check-in and they aren't in.
+const PICKABLE: &str = "(c.checkin_channel_id IS NULL OR p.checked_in != 0)";
+
 /// Finished matches of the camp that player `p` played.
 const MATCHES_PLAYED: &str = "(SELECT COUNT(*) FROM camp_match_players mp JOIN camp_matches m ON m.id = mp.match_id
       WHERE m.camp_id = p.camp_id AND m.status = 'completed' AND mp.user_id = p.user_id)";
@@ -251,6 +267,20 @@ impl CampState {
         self.players.iter().filter(|p| p.location == "queued").count()
     }
 
+    /// Whether a match can take this player: always, unless the camp has check-in and they
+    /// aren't in.
+    pub fn pickable(&self, player: &PlayerRow) -> bool {
+        !self.camp.checkin() || player.checked_in
+    }
+
+    /// Queued players a match can take.
+    pub fn pickable_queued_count(&self) -> usize {
+        self.players
+            .iter()
+            .filter(|p| p.location == "queued" && self.pickable(p))
+            .count()
+    }
+
     /// In the finals, one match at a time, with nobody in another one.
     pub fn can_create_match(&self) -> bool {
         let need = self.camp.layout().match_size;
@@ -258,9 +288,10 @@ impl CampState {
             return false;
         }
         if self.camp.finals {
-            return self.open_matches.is_empty() && self.active_players().count() >= need;
+            let finalists = self.active_players().filter(|p| self.pickable(p)).count();
+            return self.open_matches.is_empty() && finalists >= need;
         }
-        self.open_matches.len() < 2 && self.queued_count() >= need
+        self.open_matches.len() < 2 && self.pickable_queued_count() >= need
     }
 
     pub fn can_enter_finals(&self) -> bool {
@@ -362,6 +393,8 @@ pub async fn create_camp(
         status: "signup".into(),
         match_count: 0,
         finals: false,
+        checkin_channel_id: None,
+        checkin_message_id: None,
     })
 }
 
@@ -780,12 +813,13 @@ pub async fn guild_settings(
             i64,
             String,
             i64,
+            Option<i64>,
         ),
     >(
         "SELECT queue_voice_id, match1_hiddenking_voice_id, match1_archmother_voice_id,
                 match2_hiddenking_voice_id, match2_archmother_voice_id, create_lobby, server_region,
                 draft_timer_seconds, use_draft_tool, draft_reserve_seconds, draft_bans_per_team,
-                draft_view, dm_captains
+                draft_view, dm_captains, checkin_channel_id
          FROM guild_settings WHERE guild_id = ?",
     )
     .bind(guild_id)
@@ -810,6 +844,7 @@ pub async fn guild_settings(
             draft_bans_per_team: r.10 as u32,
             draft_view: DraftView::parse(&r.11).unwrap_or(DraftView::Cinematic),
             dm_captains: r.12 != 0,
+            checkin_channel_id: id(r.13),
         },
         true,
     ))
@@ -821,8 +856,8 @@ pub async fn save_guild_settings(pool: &SqlitePool, guild_id: i64, settings: &Gu
         "INSERT INTO guild_settings (guild_id, queue_voice_id, match1_hiddenking_voice_id,
              match1_archmother_voice_id, match2_hiddenking_voice_id, match2_archmother_voice_id,
              create_lobby, server_region, draft_timer_seconds, use_draft_tool, draft_reserve_seconds,
-             draft_bans_per_team, draft_view, dm_captains, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             draft_bans_per_team, draft_view, dm_captains, checkin_channel_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(guild_id) DO UPDATE SET
              queue_voice_id = excluded.queue_voice_id,
              match1_hiddenking_voice_id = excluded.match1_hiddenking_voice_id,
@@ -837,6 +872,7 @@ pub async fn save_guild_settings(pool: &SqlitePool, guild_id: i64, settings: &Gu
              draft_bans_per_team = excluded.draft_bans_per_team,
              draft_view = excluded.draft_view,
              dm_captains = excluded.dm_captains,
+             checkin_channel_id = excluded.checkin_channel_id,
              updated_at = excluded.updated_at",
     )
     .bind(guild_id)
@@ -853,6 +889,7 @@ pub async fn save_guild_settings(pool: &SqlitePool, guild_id: i64, settings: &Gu
     .bind(settings.draft_bans_per_team as i64)
     .bind(settings.draft_view.as_str())
     .bind(settings.dm_captains)
+    .bind(id(settings.checkin_channel_id))
     .bind(now())
     .execute(pool)
     .await?;
@@ -997,11 +1034,13 @@ async fn assemble_state(pool: &SqlitePool, c: CampColumns) -> Result<CampState> 
         status: c.6,
         match_count: c.7,
         finals: c.8,
+        checkin_channel_id: c.9,
+        checkin_message_id: c.10,
     };
     #[allow(clippy::type_complexity)]
-    let player_rows = sqlx::query_as::<_, (i64, i64, String, Option<i64>, i64, i64, i64, Option<String>, bool)>(&format!(
+    let player_rows = sqlx::query_as::<_, (i64, i64, String, Option<i64>, i64, i64, i64, Option<String>, bool, bool)>(&format!(
         "SELECT p.user_id, p.points, p.location, p.queue_position, {MATCHES_PLAYED}, p.is_s_rank, p.is_ss_rank,
-                r.role, p.removed_at IS NOT NULL
+                r.role, p.removed_at IS NOT NULL, p.checked_in != 0
          FROM camp_players p
          LEFT JOIN guild_player_roles r ON r.guild_id = ? AND r.user_id = p.user_id
          WHERE p.camp_id = ?
@@ -1023,6 +1062,7 @@ async fn assemble_state(pool: &SqlitePool, c: CampColumns) -> Result<CampState> 
             ss_rank: p.6 != 0,
             role: p.7.as_deref().and_then(Role::parse),
             removed: p.8,
+            checked_in: p.9,
         })
         .collect();
 
@@ -1522,8 +1562,9 @@ async fn pull_match_in_tx(
         None => return Ok(None),
     };
     let layout = camp_layout_in_tx(tx, camp_id).await?;
-    let queued: Vec<Candidate> = sqlx::query_as::<_, SeatColumns>(&format!(
-        "SELECT {} {PLAYERS_WITH_ROLES}
+    // Everyone queued, and whether the match can take them (check-in).
+    let queued: Vec<(Candidate, bool)> = sqlx::query_as::<_, (i64, i64, i64, i64, Option<String>, i64, bool)>(&format!(
+        "SELECT {}, {PICKABLE} {PLAYERS_WITH_ROLES}
          WHERE p.camp_id = ? AND p.location = 'queued'
          ORDER BY p.queue_position",
         seat_columns()
@@ -1532,15 +1573,16 @@ async fn pull_match_in_tx(
     .fetch_all(&mut **tx)
     .await?
     .into_iter()
-    .map(candidate)
+    .map(|r| (candidate((r.0, r.1, r.2, r.3, r.4, r.5)), r.6))
     .collect();
-    if queued.len() < layout.match_size {
+    let pickable: Vec<Candidate> = queued.iter().filter(|(_, ok)| *ok).map(|(c, _)| *c).collect();
+    if pickable.len() < layout.match_size {
         return Ok(None);
     }
-    let seats = queue::pick_match_seats(&queued, layout.match_size);
+    let seats = queue::pick_match_seats(&pickable, layout.match_size);
     let split = queue::split_match(&seats, false, &mut rand::thread_rng());
     let match_id = generate_unique_match_id(tx).await?;
-    let queue_before = queue_snapshot(queued.iter().map(|c| c.seat.user_id));
+    let queue_before = queue_snapshot(queued.iter().map(|(c, _)| c.seat.user_id));
 
     sqlx::query(
         "INSERT INTO camp_matches (id, camp_id, slot, status, refresh_used, is_final, win_points, loss_points, queue_before)
@@ -1702,8 +1744,13 @@ pub async fn create_match_in_slot(
         return Err(anyhow!("as duas vagas de partida já estão ocupadas"));
     }
     let need = state.camp.layout().match_size;
-    let queued = state.queued_count();
+    let queued = state.pickable_queued_count();
     if queued < need {
+        if state.camp.checkin() {
+            return Err(anyhow!(
+                "precisa de {need} jogadores na fila que clicaram em **Entrar na fila** para criar uma partida, tem {queued}"
+            ));
+        }
         return Err(anyhow!(
             "precisa de {need} jogadores na fila para criar uma partida, tem {queued}"
         ));
@@ -1714,6 +1761,103 @@ pub async fn create_match_in_slot(
         .ok_or_else(|| anyhow!("não foi possível criar uma partida a partir da fila"))?;
     tx.commit().await?;
     Ok((camp_id, match_id))
+}
+
+/// What pressing Entrar na fila or Sair da fila did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckIn {
+    Changed,
+    /// They were already in (or out).
+    Unchanged,
+    /// Not on the camp's roster.
+    NotOnRoster,
+    /// An admin took them out of the camp.
+    Removed,
+    /// The camp has no check-in, or isn't in signup or running.
+    Closed,
+}
+
+/// Puts a player in (`checked_in`) or out of the check-in: out, matches don't take them, though
+/// they keep their place in the queue, their points and an open match they're in.
+pub async fn set_checked_in(pool: &SqlitePool, camp_id: &str, user_id: i64, checked_in: bool) -> Result<CheckIn> {
+    let state = load_camp(pool, camp_id)
+        .await?
+        .ok_or_else(|| anyhow!("camp não encontrado"))?;
+    if !state.camp.checkin() || !matches!(state.camp.status.as_str(), "signup" | "running") {
+        return Ok(CheckIn::Closed);
+    }
+    let Some(player) = state.players.iter().find(|p| p.user_id == user_id) else {
+        return Ok(CheckIn::NotOnRoster);
+    };
+    if player.removed {
+        return Ok(CheckIn::Removed);
+    }
+    if player.checked_in == checked_in {
+        return Ok(CheckIn::Unchanged);
+    }
+    sqlx::query("UPDATE camp_players SET checked_in = ? WHERE camp_id = ? AND user_id = ?")
+        .bind(checked_in)
+        .bind(camp_id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE camps SET updated_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(camp_id)
+        .execute(pool)
+        .await?;
+    Ok(CheckIn::Changed)
+}
+
+/// Turns on the camp's check-in, its message in `channel_id` (posted next, `set_checkin_message`).
+/// Turning it on, only the players of open matches start in: everyone else presses Entrar na fila.
+/// Already on (posting the message again), everyone stays as they are.
+pub async fn start_checkin(pool: &SqlitePool, camp_id: &str, channel_id: i64) -> Result<()> {
+    let state = load_camp(pool, camp_id)
+        .await?
+        .ok_or_else(|| anyhow!("camp não encontrado"))?;
+    if !matches!(state.camp.status.as_str(), "signup" | "running") {
+        return Err(anyhow!("o camp não está ativo"));
+    }
+    let mut tx = pool.begin().await?;
+    if !state.camp.checkin() {
+        sqlx::query(
+            "UPDATE camp_players SET checked_in = (location IN ('match_1', 'match_2') AND removed_at IS NULL)
+             WHERE camp_id = ?",
+        )
+        .bind(camp_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query("UPDATE camps SET checkin_channel_id = ?, checkin_message_id = NULL, updated_at = ? WHERE id = ?")
+        .bind(channel_id)
+        .bind(now())
+        .bind(camp_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn set_checkin_message(pool: &SqlitePool, camp_id: &str, message_id: i64) -> Result<()> {
+    sqlx::query("UPDATE camps SET checkin_message_id = ? WHERE id = ?")
+        .bind(message_id)
+        .bind(camp_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Turns the camp's check-in off: matches take whoever is queued again.
+pub async fn stop_checkin(pool: &SqlitePool, camp_id: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE camps SET checkin_channel_id = NULL, checkin_message_id = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(now())
+    .bind(camp_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// From now on every new match is played by the top of the ranking (`next_finalists`). Needs a
@@ -1773,7 +1917,11 @@ pub async fn up_next(pool: &SqlitePool, state: &CampState) -> Result<Vec<i64>> {
     if state.camp.finals {
         return next_finalists(pool, state).await;
     }
-    let mut queued: Vec<&PlayerRow> = state.players.iter().filter(|p| p.location == "queued").collect();
+    let mut queued: Vec<&PlayerRow> = state
+        .players
+        .iter()
+        .filter(|p| p.location == "queued" && state.pickable(p))
+        .collect();
     queued.sort_by_key(|p| p.queue_position.unwrap_or(i64::MAX));
     let candidates: Vec<Candidate> = queued.into_iter().map(PlayerRow::candidate).collect();
     Ok(queue::pick_match_seats(&candidates, state.camp.layout().match_size)
@@ -1783,7 +1931,7 @@ pub async fn up_next(pool: &SqlitePool, state: &CampState) -> Result<Vec<i64>> {
 }
 
 /// Who plays the next finals match: the top of the ranking, as many as a match takes, out of
-/// everyone an admin didn't remove (see `queue::select_finalists`).
+/// everyone an admin didn't remove and, with check-in, who is in (see `queue::select_finalists`).
 pub async fn next_finalists(pool: &SqlitePool, state: &CampState) -> Result<Vec<i64>> {
     let stats = player_stats(pool, &state.camp.id).await?;
     let last_final: Vec<i64> = sqlx::query_scalar(
@@ -1797,6 +1945,7 @@ pub async fn next_finalists(pool: &SqlitePool, state: &CampState) -> Result<Vec<
     .await?;
     let candidates: Vec<queue::Finalist> = state
         .active_players()
+        .filter(|p| state.pickable(p))
         .map(|p| queue::Finalist {
             user_id: p.user_id,
             points: p.points,
@@ -2025,18 +2174,18 @@ async fn resort_teams(
         .bind(match_id)
         .fetch_all(&mut **tx)
         .await?;
-    let players: Vec<(String, Candidate)> = sqlx::query_as::<_, (String, i64, i64, i64, i64, Option<String>, i64)>(
-        &format!(
-            "SELECT p.location, {} {PLAYERS_WITH_ROLES} WHERE p.camp_id = ? ORDER BY p.queue_position",
+    #[allow(clippy::type_complexity)]
+    let players: Vec<(String, Candidate, bool)> =
+        sqlx::query_as::<_, (String, i64, i64, i64, i64, Option<String>, i64, bool)>(&format!(
+            "SELECT p.location, {}, {PICKABLE} {PLAYERS_WITH_ROLES} WHERE p.camp_id = ? ORDER BY p.queue_position",
             seat_columns()
-        ),
-    )
-    .bind(camp_id)
-    .fetch_all(&mut **tx)
-    .await?
-    .into_iter()
-    .map(|p| (p.0, candidate((p.1, p.2, p.3, p.4, p.5, p.6))))
-    .collect();
+        ))
+        .bind(camp_id)
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .map(|p| (p.0, candidate((p.1, p.2, p.3, p.4, p.5, p.6)), p.7))
+        .collect();
     let playing: Vec<Candidate> = roster
         .iter()
         .map(|id| {
@@ -2051,12 +2200,18 @@ async fn resort_teams(
         .filter(|p| p.0 == "queued")
         .map(|p| p.1)
         .collect();
+    // With check-in, only players who are in can come in from the queue.
+    let pickable: Vec<Candidate> = players
+        .iter()
+        .filter(|p| p.0 == "queued" && p.2)
+        .map(|p| p.1)
+        .collect();
     let (seats, split) = {
         let mut rng = rand::thread_rng();
         let seats: Vec<Seat> = if is_final {
             playing.iter().map(|c| c.seat).collect()
         } else {
-            queue::refresh_roster(&playing, &queued, &mut rng)
+            queue::refresh_roster(&playing, &pickable, &mut rng)
         };
         let split = queue::split_match(&seats, is_final, &mut rng);
         (seats, split)
@@ -2854,6 +3009,91 @@ mod tests {
         (camp.id, match_id)
     }
 
+    fn location(state: &CampState, user_id: i64) -> &str {
+        &state.players.iter().find(|p| p.user_id == user_id).unwrap().location
+    }
+
+    #[tokio::test]
+    async fn with_checkin_matches_only_take_players_who_are_in() {
+        let pool = memory_db().await;
+        // A 1v1 test camp: two players a match.
+        let camp = create_camp(&pool, 1, 10, 4, 2).await.unwrap();
+        add_players(&pool, &camp.id, &[1, 2, 3, 4]).await.unwrap();
+        start_queue(&pool, &camp.id).await.unwrap();
+        assert!(load_camp(&pool, &camp.id).await.unwrap().unwrap().can_create_match());
+
+        // Turned on with no match open, nobody is in yet.
+        start_checkin(&pool, &camp.id, 55).await.unwrap();
+        let state = load_camp(&pool, &camp.id).await.unwrap().unwrap();
+        assert!(state.camp.checkin() && state.players.iter().all(|p| !p.checked_in));
+        assert!(!state.can_create_match());
+        assert!(up_next(&pool, &state).await.unwrap().is_empty());
+        let refused = create_match(&pool, &camp.id, 1, MatchPoints::default()).await.unwrap_err();
+        assert!(refused.to_string().contains("Entrar na fila"), "{refused}");
+
+        // Wherever they are in the queue, the match takes the two who are in.
+        assert_eq!(set_checked_in(&pool, &camp.id, 4, true).await.unwrap(), CheckIn::Changed);
+        assert_eq!(set_checked_in(&pool, &camp.id, 2, true).await.unwrap(), CheckIn::Changed);
+        assert_eq!(set_checked_in(&pool, &camp.id, 2, true).await.unwrap(), CheckIn::Unchanged);
+        assert_eq!(set_checked_in(&pool, &camp.id, 99, true).await.unwrap(), CheckIn::NotOnRoster);
+        let state = load_camp(&pool, &camp.id).await.unwrap().unwrap();
+        let mut next = up_next(&pool, &state).await.unwrap();
+        next.sort();
+        assert_eq!(next, [2, 4]);
+        create_match(&pool, &camp.id, 1, MatchPoints::default()).await.unwrap();
+        let state = load_camp(&pool, &camp.id).await.unwrap().unwrap();
+        let mut playing: Vec<i64> = state.open_matches[0].players.iter().map(|p| p.user_id).collect();
+        playing.sort();
+        assert_eq!(playing, [2, 4]);
+        assert_eq!(state.queued_count(), 2, "the others keep their place in the queue");
+        assert!(!state.can_create_match(), "nobody else is in");
+
+        // Out while playing: they finish the match, and the next ones don't take them.
+        assert_eq!(set_checked_in(&pool, &camp.id, 2, false).await.unwrap(), CheckIn::Changed);
+        assert_eq!(location(&load_camp(&pool, &camp.id).await.unwrap().unwrap(), 2), "match_1");
+
+        // Posting the message again keeps everyone as they are.
+        start_checkin(&pool, &camp.id, 56).await.unwrap();
+        let state = load_camp(&pool, &camp.id).await.unwrap().unwrap();
+        let checked: Vec<i64> = state.players.iter().filter(|p| p.checked_in).map(|p| p.user_id).collect();
+        assert_eq!((state.camp.checkin_channel_id, checked), (Some(56), vec![4]));
+
+        // Off, matches take whoever is queued again.
+        stop_checkin(&pool, &camp.id).await.unwrap();
+        let state = load_camp(&pool, &camp.id).await.unwrap().unwrap();
+        assert!(!state.camp.checkin() && state.can_create_match());
+        assert_eq!(set_checked_in(&pool, &camp.id, 1, true).await.unwrap(), CheckIn::Closed);
+
+        // Turned on again mid-match, the players of the open match start in, nobody else.
+        start_checkin(&pool, &camp.id, 55).await.unwrap();
+        let state = load_camp(&pool, &camp.id).await.unwrap().unwrap();
+        let mut checked: Vec<i64> = state.players.iter().filter(|p| p.checked_in).map(|p| p.user_id).collect();
+        checked.sort();
+        assert_eq!(checked, [2, 4]);
+    }
+
+    #[tokio::test]
+    async fn with_checkin_a_refresh_only_brings_in_players_who_are_in() {
+        let pool = memory_db().await;
+        let camp = create_camp(&pool, 1, 10, 24, 12).await.unwrap();
+        let roster: Vec<i64> = (1..=24).collect();
+        add_players(&pool, &camp.id, &roster).await.unwrap();
+        start_queue(&pool, &camp.id).await.unwrap();
+        start_checkin(&pool, &camp.id, 55).await.unwrap();
+        // Exactly a match's worth is in.
+        for user_id in 1..=12 {
+            set_checked_in(&pool, &camp.id, user_id, true).await.unwrap();
+        }
+        let (_, match_id) = create_match(&pool, &camp.id, 1, MatchPoints::default()).await.unwrap();
+        let change = refresh_by_admin(&pool, &camp.id, &match_id).await.unwrap();
+        assert!(change.joined.is_empty() && change.left.is_empty(), "{change:?}");
+
+        // Finals take the top of the ranking out of who is in.
+        let state = load_camp(&pool, &camp.id).await.unwrap().unwrap();
+        let finalists = next_finalists(&pool, &state).await.unwrap();
+        assert!(finalists.iter().all(|id| (1..=12).contains(id)), "{finalists:?}");
+    }
+
     fn sides(state: &CampState) -> HashMap<i64, String> {
         state.open_matches[0]
             .players
@@ -3362,6 +3602,7 @@ mod tests {
             draft_bans_per_team: 0,
             draft_view: DraftView::Competitive,
             dm_captains: false,
+            checkin_channel_id: Some(77),
             ..defaults.clone()
         };
         save_guild_settings(&pool, 1, &mine).await.unwrap();
