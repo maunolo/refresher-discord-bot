@@ -3,6 +3,11 @@ use std::sync::Arc;
 use anyhow::Result;
 use refresher_core::{config::Config, db, settings::GuildSettings, stats};
 
+// Hands freed memory back to the system soon after, so the idle bot doesn't keep holding what a
+// busy match night used (glibc's malloc mostly keeps it).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
